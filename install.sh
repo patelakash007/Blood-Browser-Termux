@@ -1,0 +1,129 @@
+#!/usr/bin/env sh
+# Termux installer for Blood Browser (patelakash007/Blood-Browser-Termux).
+# Downloads unmodified context-dot-dev/blood-browser cross-compiled for
+# android-arm64, verifies SHA-256, and installs ~/.local/bin/blood-browser.
+set -eu
+
+REPO="${BLOOD_BROWSER_TERMUX_REPO:-patelakash007/Blood-Browser-Termux}"
+BIN_DIR="${BLOOD_BROWSER_BIN_DIR:-$HOME/.local/bin}"
+VERSION="latest"
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'blood-browser-termux: %s\n' "$*" >&2; }
+die() { err "$*"; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [options]
+  --version TAG   Install exact release tag (e.g. v0.1.8; default: latest)
+  --update        Install the latest release (backs up previous binary to .bak)
+  -h, --help      Show this help
+EOF
+}
+
+is_valid_tag() {
+  tag="$1"
+  case "$tag" in
+    ""|*..*|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "--version needs a tag (e.g. v0.1.8)"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      shift
+      ;;
+    --update)
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "Unknown option: $1 (try --help)"
+      ;;
+  esac
+done
+
+case "$(uname -m)" in
+  aarch64|arm64) ;;
+  *) die "This installer is for arm64/aarch64 Android devices (detected: $(uname -m))." ;;
+esac
+
+for cmd in curl sha256sum; do
+  command -v "$cmd" >/dev/null 2>&1 || die "Missing required tool: $cmd"
+done
+
+if [ "$VERSION" = "latest" ]; then
+  TAG=""
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+  fi
+  if [ -z "$TAG" ]; then
+    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
+  if [ -z "$TAG" ]; then
+    LOC="$(curl -fsSI "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
+    TAG="${LOC##*/}"
+  fi
+  [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
+else
+  case "$VERSION" in
+    v*) TAG="$VERSION" ;;
+    *) TAG="v$VERSION" ;;
+  esac
+fi
+
+is_valid_tag "$TAG" || die "Invalid release tag: $TAG"
+
+BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+WORK_BASE="${TMPDIR:-$HOME/.cache}"
+mkdir -p "$WORK_BASE"
+TMP="$(mktemp -d "$WORK_BASE/blood-browser-termux.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+say "Installing Blood Browser ${TAG} for Termux (android-arm64)..."
+
+download() {
+  name="$1"
+  say "  Downloading ${name}..."
+  curl -fsSL --retry 3 --connect-timeout 20 -o "$TMP/$name" "${BASE_URL}/${name}" \
+    || die "Failed to download ${name} from ${BASE_URL}/${name}"
+}
+
+download "SHA256SUMS.txt"
+download "blood-browser-android-arm64"
+
+expected="$(awk '$2 == "blood-browser-android-arm64" || $2 == "*blood-browser-android-arm64" { print $1; exit }' "$TMP/SHA256SUMS.txt")"
+[ -n "$expected" ] || die "Missing checksum for blood-browser-android-arm64 in SHA256SUMS.txt"
+actual="$(sha256sum "$TMP/blood-browser-android-arm64" | awk '{ print $1 }')"
+[ "$expected" = "$actual" ] || die "SHA-256 mismatch! Expected ${expected}, got ${actual}"
+
+mkdir -p "$BIN_DIR"
+chmod 755 "$TMP/blood-browser-android-arm64"
+
+if [ -f "$BIN_DIR/blood-browser" ]; then
+  cp -f "$BIN_DIR/blood-browser" "$BIN_DIR/blood-browser.bak"
+fi
+mv -f "$TMP/blood-browser-android-arm64" "$BIN_DIR/blood-browser"
+
+say ""
+say "Done! Installed:"
+"$BIN_DIR/blood-browser" version
+
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *)
+    say ""
+    say "Note: ${BIN_DIR} is not on your PATH yet. Add this to ~/.bashrc or ~/.zshrc:"
+    say "  export PATH=\"${BIN_DIR}:\$PATH\""
+    ;;
+esac

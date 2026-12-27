@@ -1,0 +1,253 @@
+name: Build Blood Browser for Termux (android-arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "context-dot-dev/blood-browser tag to build (e.g. v0.1.8 or latest)"
+        required: false
+        default: "latest"
+        type: string
+      publish_release:
+        description: "Publish GitHub Release for this version"
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # Weekly check for new upstream blood-browser releases (skips in seconds if already built)
+    - cron: "0 7 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-blood-browser-${{ github.event.inputs.version || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Blood-Browser-Termux
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream Blood Browser version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQ_VER: ${{ github.event.inputs.version || 'latest' }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$REQ_VER" = "latest" ] || [ -z "$REQ_VER" ]; then
+            TAG="$(gh api repos/context-dot-dev/blood-browser/releases/latest --jq '.tag_name')"
+          else
+            case "$REQ_VER" in
+              v*) TAG="$REQ_VER" ;;
+              *) TAG="v$REQ_VER" ;;
+            esac
+          fi
+          case "$TAG" in
+            ""|*..*|*[!A-Za-z0-9._-]*) echo "ERROR: Invalid tag: $TAG" >&2; exit 1 ;;
+          esac
+          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'; then
+            echo "ERROR: Invalid tag: $TAG" >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream blood-browser release: $TAG"
+
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+              echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Clone unmodified context-dot-dev/blood-browser
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$TAG" \
+            https://github.com/context-dot-dev/blood-browser.git "$GITHUB_WORKSPACE/bb-src"
+          cd "$GITHUB_WORKSPACE/bb-src"
+          if [ -f packaging/version.mjs ] && command -v node >/dev/null 2>&1; then
+            node packaging/version.mjs stamp "$VER" || true
+          fi
+          BLOOD_PIN="$(sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | head -n 1 || true)"
+          if [ -z "$BLOOD_PIN" ]; then
+            BLOOD_PIN="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name' | sed 's/^v//')"
+          fi
+          printf 'blood_ver=%s\n' "$BLOOD_PIN" >> "$GITHUB_ENV"
+          echo "Using Blood compiler version: $BLOOD_PIN"
+
+      - name: Free disk and provision max RAM + swap
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/julia* /usr/lib/jvm /opt/az /usr/local/aws-cli /usr/local/lib/android 2>/dev/null || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          bash "$GITHUB_WORKSPACE/bb-src/packaging/ci/provision-compiler-memory.sh"
+          free -h
+
+      - name: Install ARM64 clang, lld, and Android NDK r27c sysroot
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld unzip curl binutils >/dev/null
+          clang --version | head -n 1
+
+          curl -fsSL "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip" -o "$RUNNER_TEMP/ndk.zip"
+          mkdir -p "$RUNNER_TEMP/ndk-extract"
+          unzip -q "$RUNNER_TEMP/ndk.zip" \
+            "android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/sysroot/*" \
+            "android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/*" \
+            -d "$RUNNER_TEMP/ndk-extract"
+          rm -f "$RUNNER_TEMP/ndk.zip"
+
+          SYSROOT="$RUNNER_TEMP/ndk-extract/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          RT_DIR="$(echo "$RUNNER_TEMP"/ndk-extract/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux)"
+          HOST_RES="$(clang -print-resource-dir)"
+
+          if [ -d "$RT_DIR/aarch64" ]; then
+            sudo mkdir -p "$HOST_RES/lib/linux" "$HOST_RES/lib/aarch64-unknown-linux-android28"
+            sudo cp -n "$RT_DIR"/libclang_rt.builtins-aarch64-android.a "$HOST_RES/lib/linux/" 2>/dev/null || true
+            sudo cp -rn "$RT_DIR/aarch64/." "$HOST_RES/lib/aarch64-unknown-linux-android28/" 2>/dev/null || true
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/shim" "$GITHUB_WORKSPACE/upload" "$GITHUB_WORKSPACE/meta"
+          CLANG_BIN="$(command -v clang)"
+          COMPAT_O="$GITHUB_WORKSPACE/shim/compat.o"
+
+          "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" \
+            -O2 -Wall -Wextra -Werror -fPIC -c "$GITHUB_WORKSPACE/android-api28-compat.c" -o "$COMPAT_O"
+
+          BUILTINS_A="$(find "$RT_DIR" -name 'libclang_rt.builtins-aarch64-android.a' | head -n 1 || true)"
+
+          cat <<WRAP > "$GITHUB_WORKSPACE/shim/clang"
+          #!/bin/sh
+          for arg in "\$@"; do
+            case "\$arg" in
+              -c|-S|-E|-M|-MM|--version)
+                exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" "\$@"
+                ;;
+            esac
+          done
+          exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" -fuse-ld=lld \
+            -rtlib=compiler-rt -unwindlib=libunwind -L"$RT_DIR/aarch64" "\$@" \
+            "$COMPAT_O" $BUILTINS_A \
+            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat \
+            -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=rmdir -Wl,--wrap=faccessat
+          WRAP
+          chmod +x "$GITHUB_WORKSPACE/shim/clang"
+          echo "NDK_WRAPPER=$GITHUB_WORKSPACE/shim/clang" >> "$GITHUB_ENV"
+
+      - name: Install pinned Blood compiler (linux-arm64)
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.blood-host"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${blood_ver}/blood-${blood_ver}-linux-arm64.tar.gz" \
+            -o "$RUNNER_TEMP/blood-host.tar.gz"
+          tar -xzf "$RUNNER_TEMP/blood-host.tar.gz" -C "$HOME/.blood-host"
+          rm -f "$RUNNER_TEMP/blood-host.tar.gz"
+          echo "$HOME/.blood-host" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$HOME/.blood-host/std-store" >> "$GITHUB_ENV"
+          "$HOME/.blood-host/blood" --version
+
+      - name: Fetch locked dependencies
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/bb-src"
+          blood pkg fetch --frozen || blood pkg fetch
+
+      - name: Cross-compile Blood Browser (android-arm64, BLOOD_JOBS=1)
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/bb-src"
+          BIN="$GITHUB_WORKSPACE/upload/blood-browser-android-arm64"
+          BLOOD_CPU=generic BLOOD_OBJ_CACHE=0 BLOOD_JOBS=1 BLOOD_CC="$NDK_WRAPPER" \
+            blood build --release --target android-arm64 app.main \
+            -o "$BIN" 2>&1 | tee "$GITHUB_WORKSPACE/meta/build.log"
+
+          file "$BIN"
+          readelf -l "$BIN" | grep -i interpreter || true
+          readelf -d "$BIN" | grep -i NEEDED || true
+
+          file "$BIN" | grep -qi "ARM aarch64" || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
+          readelf -l "$BIN" | grep -q "/system/bin/linker64" || { echo "ERROR: Missing Android linker64" >&2; exit 1; }
+          if readelf -d "$BIN" | grep -i NEEDED | grep -qE "libc\.so\.6|ld-linux"; then
+            echo "ERROR: Unexpected glibc dependency!" >&2
+            exit 1
+          fi
+
+          (cd "$GITHUB_WORKSPACE/upload" && sha256sum blood-browser-android-arm64 > SHA256SUMS.txt)
+          ls -lh "$GITHUB_WORKSPACE/upload"
+          cat "$GITHUB_WORKSPACE/upload/SHA256SUMS.txt"
+
+      - name: Generate Release notes
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SZ="$(ls -lh "$GITHUB_WORKSPACE/upload/blood-browser-android-arm64" | awk '{print $5}')"
+          {
+            echo "## Blood Browser \`${TAG}\` for Termux (\`android-arm64\`)"
+            echo ""
+            echo "Built from unmodified [\`context-dot-dev/blood-browser\` \`${TAG}\`](https://github.com/context-dot-dev/blood-browser/releases/tag/${TAG}) on \`ubuntu-24.04-arm\` using the Android NDK r27c sysroot (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/main/android-api28-compat.c)."
+            echo ""
+            echo "### Quick Install (Termux, Android 9+ / \`arm64-v8a\`)"
+            echo ""
+            echo "\`\`\`sh"
+            echo "curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh"
+            echo "\`\`\`"
+            echo ""
+            echo "### Assets"
+            echo "- \`blood-browser-android-arm64\` — **${SZ}** (\`/system/bin/linker64\`, API 28+, Blood \`${blood_ver}\`)"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksum"
+          } > "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md"
+
+      - name: Upload workflow artifact
+        if: steps.ver.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-browser-${{ steps.ver.outputs.tag }}-android-arm64
+          path: |
+            upload/
+            meta/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber "$GITHUB_WORKSPACE"/upload/*
+            gh release edit "$TAG" --repo "$REPO" \
+              --title "Blood Browser ${TAG} (Termux android-arm64)" \
+              --notes-file "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md"
+          else
+            gh release create "$TAG" --repo "$REPO" \
+              --title "Blood Browser ${TAG} (Termux android-arm64)" \
+              --notes-file "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md" \
+              "$GITHUB_WORKSPACE"/upload/*
+          fi
