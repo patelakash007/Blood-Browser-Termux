@@ -97,7 +97,10 @@ BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 WORK_BASE="${TMPDIR:-$HOME/.cache}"
 mkdir -p "$WORK_BASE"
 TMP="$(mktemp -d "$WORK_BASE/blood-browser-termux.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 say "Installing Blood Browser ${TAG} for Termux (android-arm64)..."
 

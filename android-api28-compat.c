@@ -133,7 +133,7 @@ int __wrap_open(const char *path, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     int fd = has_mode ? __real_open(p, flags, mode) : __real_open(p, flags);
     if (fd < 0 && errno == EACCES && (flags & O_DIRECTORY) != 0 && (flags & O_ACCMODE) == O_RDONLY) {
         int saved_errno = errno;
@@ -155,7 +155,7 @@ int __wrap_openat(int dirfd, const char *path, int flags, ...) {
     }
     char buf[PATH_MAX];
     const char *p = remap_at(dirfd, path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     int fd = has_mode ? __real_openat(dirfd, p, flags, mode) : __real_openat(dirfd, p, flags);
     if (fd < 0 && errno == EACCES && (flags & O_DIRECTORY) != 0 && (flags & O_ACCMODE) == O_RDONLY) {
         int saved_errno = errno;
@@ -169,49 +169,49 @@ int __wrap_openat(int dirfd, const char *path, int flags, ...) {
 int __wrap_lstat(const char *path, struct stat *st) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_lstat(p, st);
 }
 
 int __wrap_fstatat(int dirfd, const char *path, struct stat *st, int flags) {
     char buf[PATH_MAX];
     const char *p = remap_at(dirfd, path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_fstatat(dirfd, p, st, flags);
 }
 
 int __wrap_mkdir(const char *path, mode_t mode) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_mkdir(p, mode);
 }
 
 int __wrap_mkdirat(int dirfd, const char *path, mode_t mode) {
     char buf[PATH_MAX];
     const char *p = remap_at(dirfd, path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_mkdirat(dirfd, p, mode);
 }
 
 int __wrap_unlink(const char *path) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_unlink(p);
 }
 
 int __wrap_unlinkat(int dirfd, const char *path, int flags) {
     char buf[PATH_MAX];
     const char *p = remap_at(dirfd, path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_unlinkat(dirfd, p, flags);
 }
 
 int __wrap_rmdir(const char *path) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_rmdir(p);
 }
 
@@ -219,25 +219,25 @@ int __wrap_renameat(int olddirfd, const char *oldpath, int newdirfd, const char 
     char oldbuf[PATH_MAX];
     char newbuf[PATH_MAX];
     const char *oldp = remap_at(olddirfd, oldpath, oldbuf, sizeof(oldbuf));
-    if (!oldp) return -1;
+    if (oldpath && !oldp) return -1;
     const char *newp = remap_at(newdirfd, newpath, newbuf, sizeof(newbuf));
-    if (!newp) return -1;
+    if (newpath && !newp) return -1;
     return __real_renameat(olddirfd, oldp, newdirfd, newp);
 }
 
 ssize_t __wrap_readlink(const char *path, char *outbuf, size_t bufsiz) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     return __real_readlink(p, outbuf, bufsiz);
 }
 
 int __wrap_faccessat(int dirfd, const char *path, int mode, int flags) {
     char buf[PATH_MAX];
     const char *p = remap_at(dirfd, path, buf, sizeof(buf));
-    if (!p) return -1;
+    if (path && !p) return -1;
     int rc = __real_faccessat(dirfd, p, mode, flags);
-    if (rc != 0 && (flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW)) != 0 &&
+    if (rc != 0 && (flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW | 0x200)) != 0 &&
         (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)) {
         rc = __real_faccessat(dirfd, p, mode, 0);
     }

@@ -80,7 +80,9 @@ jobs:
             https://github.com/context-dot-dev/blood-browser.git "$GITHUB_WORKSPACE/bb-src"
           cd "$GITHUB_WORKSPACE/bb-src"
           if [ -f packaging/version.mjs ] && command -v node >/dev/null 2>&1; then
-            node packaging/version.mjs stamp "$VER" || true
+            if printf '%s\n' "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              node packaging/version.mjs stamp "$VER"
+            fi
             grep -n 'pub const VERSION' pkg/app/main.blood || true
           fi
           BLOOD_PIN="$(sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | head -n 1 || true)"
@@ -132,9 +134,14 @@ jobs:
           COMPAT_O="$GITHUB_WORKSPACE/shim/compat.o"
 
           "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" \
-            -O2 -Wall -Wextra -Werror -fPIC -c "$GITHUB_WORKSPACE/android-api28-compat.c" -o "$COMPAT_O"
+            -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
+            -c "$GITHUB_WORKSPACE/android-api28-compat.c" -o "$COMPAT_O"
 
           BUILTINS_A="$(find "$RT_DIR" -name 'libclang_rt.builtins-aarch64-android.a' | head -n 1 || true)"
+          BUILTINS_ARG=""
+          if [ -n "$BUILTINS_A" ]; then
+            BUILTINS_ARG="\"$BUILTINS_A\""
+          fi
 
           cat <<WRAP > "$GITHUB_WORKSPACE/shim/clang"
           #!/bin/sh
@@ -147,7 +154,7 @@ jobs:
           done
           exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" -fuse-ld=lld \
             -rtlib=compiler-rt -unwindlib=libunwind -L"$RT_DIR/aarch64" "\$@" \
-            "$COMPAT_O" $BUILTINS_A \
+            "$COMPAT_O" ${BUILTINS_ARG} \
             -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat \
             -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat \
             -Wl,--wrap=rmdir -Wl,--wrap=renameat -Wl,--wrap=readlink \
