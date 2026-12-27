@@ -215,7 +215,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          SZ="$(ls -lh "$GITHUB_WORKSPACE/upload/blood-browser-android-arm64" | awk '{print $5}')"
+          SZ="$(awk -v b="$(stat -c%s "$GITHUB_WORKSPACE/upload/blood-browser-android-arm64")" 'BEGIN { printf "%.1f MiB", b / 1048576 }')"
           {
             echo "## Blood Browser \`${TAG}\` for Termux (\`android-arm64\`)"
             echo ""

@@ -237,9 +237,17 @@ int __wrap_faccessat(int dirfd, const char *path, int mode, int flags) {
     const char *p = remap_at(dirfd, path, buf, sizeof(buf));
     if (path && !p) return -1;
     int rc = __real_faccessat(dirfd, p, mode, flags);
-    if (rc != 0 && (flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW | 0x200)) != 0 &&
-        (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)) {
-        rc = __real_faccessat(dirfd, p, mode, 0);
+    if (rc != 0 && (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)) {
+        int eaccess_mask = AT_EACCESS | 0x200;
+        if ((flags & eaccess_mask) != 0 && (flags & AT_SYMLINK_NOFOLLOW) != 0) {
+            rc = __real_faccessat(dirfd, p, mode, flags & ~eaccess_mask);
+            if (rc == 0 || (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOSYS)) {
+                return rc;
+            }
+        }
+        if ((flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW | 0x200)) != 0) {
+            rc = __real_faccessat(dirfd, p, mode, 0);
+        }
     }
     return rc;
 }

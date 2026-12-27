@@ -67,7 +67,7 @@ case "$(uname -m)" in
   *) die "This installer is for arm64/aarch64 Android devices (detected: $(uname -m))." ;;
 esac
 
-for cmd in curl sha256sum; do
+for cmd in curl sha256sum mktemp; do
   command -v "$cmd" >/dev/null 2>&1 || die "Missing required tool: $cmd"
 done
 
@@ -99,8 +99,8 @@ mkdir -p "$WORK_BASE"
 TMP="$(mktemp -d "$WORK_BASE/blood-browser-termux.XXXXXX")"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 say "Installing Blood Browser ${TAG} for Termux (android-arm64)..."
 
@@ -122,14 +122,27 @@ actual="$(sha256sum "$TMP/blood-browser-android-arm64" | awk '{ print $1 }')"
 mkdir -p "$BIN_DIR"
 chmod 755 "$TMP/blood-browser-android-arm64"
 
+HAD_PREV=0
 if [ -f "$BIN_DIR/blood-browser" ]; then
+  HAD_PREV=1
   cp -f "$BIN_DIR/blood-browser" "$BIN_DIR/blood-browser.bak"
 fi
 mv -f "$TMP/blood-browser-android-arm64" "$BIN_DIR/blood-browser"
 
+if ! VER_OUT="$("$BIN_DIR/blood-browser" version 2>&1)"; then
+  err "Installed binary failed to run: ${VER_OUT}"
+  if [ "$HAD_PREV" -eq 1 ] && [ -f "$BIN_DIR/blood-browser.bak" ]; then
+    mv -f "$BIN_DIR/blood-browser.bak" "$BIN_DIR/blood-browser"
+    err "Restored previous binary from ${BIN_DIR}/blood-browser.bak"
+  else
+    rm -f "$BIN_DIR/blood-browser"
+  fi
+  exit 1
+fi
+
 say ""
 say "Done! Installed:"
-"$BIN_DIR/blood-browser" version
+say "$VER_OUT"
 
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;

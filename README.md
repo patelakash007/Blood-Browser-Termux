@@ -120,7 +120,7 @@ Measured on a real Android phone in Termux (`arm64-v8a`, 7 cores, 5.3 GiB RAM) w
 | Links JSON | **`51.2 ms`** | `19.7 MiB` | `163 B` |
 | Tables → JSON / CSV | **`47.2 ms` / `44.2 ms`** | `20.1 MiB` | Structured rows |
 | CSS `extract --spec` | **`29.9 ms`** | `20.3 MiB` | Exact JSON with `₹0` |
-| 20-page crawl (`-j 1` / `-j 4` / `-j 8`) | `241.2` / **`164.2`** / `178.4 ms` | `19.5–19.8 MiB` | `417 KB` total (`-j 4` fastest) |
+| 20-URL `markdown` (`-j 1` / `-j 4` / `-j 8`) | `241.2` / **`164.2`** / `178.4 ms` | `19.5–19.8 MiB` | `417 KB` total (`-j 4` fastest) |
 | Live `news.ycombinator.com` → Markdown | `2.32 s` | `21.4 MiB` | `12.9 KB` |
 | Form automation (`run`: fill + click + read) | `1.03 s` | `58.3 MiB` | Exact DOM result |
 | MCP server (`initialize` + `tools/list`) | **`19.7 ms`** | — | `24` tools |
