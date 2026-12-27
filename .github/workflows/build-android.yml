@@ -14,8 +14,8 @@ on:
         default: true
         type: boolean
   schedule:
-    # Weekly check for new upstream blood-browser releases (skips in seconds if already built)
-    - cron: "0 7 * * 1"
+    # Daily check for new upstream blood-browser releases (skips in seconds if already built)
+    - cron: "0 7 * * *"
 
 permissions:
   contents: write
@@ -81,6 +81,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/bb-src"
           if [ -f packaging/version.mjs ] && command -v node >/dev/null 2>&1; then
             node packaging/version.mjs stamp "$VER" || true
+            grep -n 'pub const VERSION' pkg/app/main.blood || true
           fi
           BLOOD_PIN="$(sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | head -n 1 || true)"
           if [ -z "$BLOOD_PIN" ]; then
@@ -147,8 +148,10 @@ jobs:
           exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" -fuse-ld=lld \
             -rtlib=compiler-rt -unwindlib=libunwind -L"$RT_DIR/aarch64" "\$@" \
             "$COMPAT_O" $BUILTINS_A \
-            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat \
-            -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=rmdir -Wl,--wrap=faccessat
+            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat \
+            -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat \
+            -Wl,--wrap=rmdir -Wl,--wrap=renameat -Wl,--wrap=readlink \
+            -Wl,--wrap=faccessat
           WRAP
           chmod +x "$GITHUB_WORKSPACE/shim/clang"
           echo "NDK_WRAPPER=$GITHUB_WORKSPACE/shim/clang" >> "$GITHUB_ENV"
@@ -220,6 +223,10 @@ jobs:
             echo "### Assets"
             echo "- \`blood-browser-android-arm64\` — **${SZ}** (\`/system/bin/linker64\`, API 28+, Blood \`${blood_ver}\`)"
             echo "- \`SHA256SUMS.txt\` — SHA-256 checksum"
+            echo ""
+            echo "### Native Termux Notes"
+            echo "- Remaps \`/tmp\`, \`/etc/resolv.conf\`, \`/etc/hosts\` (fallback \`/system/etc/hosts\`), \`/etc/fonts\`, \`/usr/share/fonts\` → \`/system/fonts\`, and \`/usr/share/zoneinfo\` automatically with zero env vars needed."
+            echo "- Optional: run \`pkg install tzdata\` if you need named IANA timezones in JavaScript (e.g. \`Asia/Kolkata\`)."
           } > "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md"
 
       - name: Upload workflow artifact

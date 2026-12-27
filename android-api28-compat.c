@@ -2,8 +2,9 @@
 // context-dot-dev/blood-browser cross-compiled for aarch64-linux-android28.
 //
 // Link flags:
-//   -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat
-//   -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=rmdir
+//   -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat
+//   -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat
+//   -Wl,--wrap=rmdir -Wl,--wrap=renameat -Wl,--wrap=readlink
 //   -Wl,--wrap=faccessat
 #define _GNU_SOURCE
 #include <errno.h>
@@ -11,6 +12,7 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -21,48 +23,95 @@
 extern int __real_open(const char *path, int flags, ...);
 extern int __real_openat(int dirfd, const char *path, int flags, ...);
 extern int __real_lstat(const char *path, struct stat *buf);
+extern int __real_fstatat(int dirfd, const char *path, struct stat *buf, int flags);
 extern int __real_mkdir(const char *path, mode_t mode);
+extern int __real_mkdirat(int dirfd, const char *path, mode_t mode);
 extern int __real_unlink(const char *path);
+extern int __real_unlinkat(int dirfd, const char *path, int flags);
 extern int __real_rmdir(const char *path);
+extern int __real_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
+extern ssize_t __real_readlink(const char *path, char *buf, size_t bufsiz);
 extern int __real_faccessat(int dirfd, const char *path, int mode, int flags);
 
-// Remap Linux-only paths to their Termux equivalents:
-//   - "/tmp" and "/tmp/..." -> $TMPDIR (default: /data/data/com.termux/files/usr/tmp)
-//   - "/etc/resolv.conf"    -> $PREFIX/etc/resolv.conf (default: /data/data/com.termux/files/usr/etc/resolv.conf)
+static const char *get_prefix(void) {
+    const char *prefix = getenv("PREFIX");
+    return (prefix && prefix[0]) ? prefix : "/data/data/com.termux/files/usr";
+}
+
+static const char *get_tmpdir(void) {
+    const char *tmp = getenv("TMPDIR");
+    return (tmp && tmp[0]) ? tmp : "/data/data/com.termux/files/usr/tmp";
+}
+
+// Joins base + mid + rest into buf, stripping trailing slashes from base.
+// Returns NULL with errno = ENAMETOOLONG if the result does not fit in bufsz.
+static const char *join3(const char *base, const char *mid, const char *rest,
+                         char *buf, size_t bufsz) {
+    size_t blen = strlen(base);
+    while (blen > 1 && base[blen - 1] == '/') blen--;
+    if (blen == 1 && base[0] == '/' && (mid[0] == '/' || (!mid[0] && rest[0] == '/'))) {
+        blen = 0;
+    }
+    size_t mlen = strlen(mid);
+    size_t rlen = strlen(rest);
+    if (blen > bufsz || mlen > bufsz - blen || rlen >= bufsz - blen - mlen) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+    if (blen > 0) memcpy(buf, base, blen);
+    if (mlen > 0) memcpy(buf + blen, mid, mlen);
+    memcpy(buf + blen + mlen, rest, rlen + 1);
+    return buf;
+}
+
+static int matches_prefix(const char *path, const char *match, size_t mlen) {
+    return strncmp(path, match, mlen) == 0 && (path[mlen] == '\0' || path[mlen] == '/');
+}
+
+// Remap Linux-only paths to their Android/Termux equivalents:
+//   - "/etc/resolv.conf"       -> $PREFIX/etc/resolv.conf
+//   - "/etc/hosts"             -> $PREFIX/etc/hosts (fallback: /system/etc/hosts)
+//   - "/etc/fonts[/...]"       -> $PREFIX/etc/fonts[/...]
+//   - "/usr/share/fonts[/...]" -> /system/fonts[/...]
+//   - "/usr/share/zoneinfo[/...]" -> $PREFIX/share/zoneinfo[/...]
+//   - "/tmp[/...]"             -> $TMPDIR[/...]
 // Returns NULL with errno = ENAMETOOLONG if the remapped path exceeds PATH_MAX.
 static const char *remap_path(const char *path, char *buf, size_t bufsz) {
     if (!path) return path;
+
     if (strcmp(path, "/etc/resolv.conf") == 0) {
-        const char *prefix = getenv("PREFIX");
-        if (!prefix || !prefix[0]) prefix = "/data/data/com.termux/files/usr";
-        size_t plen = strlen(prefix);
-        while (plen > 1 && prefix[plen - 1] == '/') plen--;
-        const char *suffix = "/etc/resolv.conf";
-        size_t slen = strlen(suffix);
-        if (plen + slen + 1 > bufsz) {
-            errno = ENAMETOOLONG;
-            return NULL;
-        }
-        memcpy(buf, prefix, plen);
-        memcpy(buf + plen, suffix, slen + 1);
-        return buf;
+        return join3(get_prefix(), "/etc/resolv.conf", "", buf, bufsz);
     }
-    if (strcmp(path, "/tmp") == 0 || strncmp(path, "/tmp/", 5) == 0) {
-        const char *tmp = getenv("TMPDIR");
-        if (!tmp || !tmp[0]) tmp = "/data/data/com.termux/files/usr/tmp";
-        size_t tlen = strlen(tmp);
-        while (tlen > 1 && tmp[tlen - 1] == '/') tlen--;
-        const char *rest = (path[4] == '\0') ? "" : (path + 4);
-        size_t rlen = strlen(rest);
-        if (tlen + rlen + 1 > bufsz) {
-            errno = ENAMETOOLONG;
-            return NULL;
+    if (strcmp(path, "/etc/hosts") == 0) {
+        const char *mapped = join3(get_prefix(), "/etc/hosts", "", buf, bufsz);
+        if (!mapped) return NULL;
+        int saved_errno = errno;
+        if (__real_faccessat(AT_FDCWD, mapped, F_OK, 0) == 0) {
+            errno = saved_errno;
+            return mapped;
         }
-        memcpy(buf, tmp, tlen);
-        memcpy(buf + tlen, rest, rlen + 1);
-        return buf;
+        errno = saved_errno;
+        return "/system/etc/hosts";
+    }
+    if (matches_prefix(path, "/etc/fonts", 10)) {
+        return join3(get_prefix(), "/etc/fonts", path + 10, buf, bufsz);
+    }
+    if (matches_prefix(path, "/usr/share/fonts", 16)) {
+        return join3("/system/fonts", "", path + 16, buf, bufsz);
+    }
+    if (matches_prefix(path, "/usr/share/zoneinfo", 19)) {
+        return join3(get_prefix(), "/share/zoneinfo", path + 19, buf, bufsz);
+    }
+    if (matches_prefix(path, "/tmp", 4)) {
+        return join3(get_tmpdir(), "", path + 4, buf, bufsz);
     }
     return path;
+}
+
+static const char *remap_at(int dirfd, const char *path, char *buf, size_t bufsz) {
+    return (dirfd == AT_FDCWD || (path && path[0] == '/'))
+        ? remap_path(path, buf, bufsz)
+        : path;
 }
 
 static int needs_mode(int flags) {
@@ -105,9 +154,7 @@ int __wrap_openat(int dirfd, const char *path, int flags, ...) {
         va_end(ap);
     }
     char buf[PATH_MAX];
-    const char *p = (dirfd == AT_FDCWD || (path && path[0] == '/'))
-        ? remap_path(path, buf, sizeof(buf))
-        : path;
+    const char *p = remap_at(dirfd, path, buf, sizeof(buf));
     if (!p) return -1;
     int fd = has_mode ? __real_openat(dirfd, p, flags, mode) : __real_openat(dirfd, p, flags);
     if (fd < 0 && errno == EACCES && (flags & O_DIRECTORY) != 0 && (flags & O_ACCMODE) == O_RDONLY) {
@@ -126,11 +173,25 @@ int __wrap_lstat(const char *path, struct stat *st) {
     return __real_lstat(p, st);
 }
 
+int __wrap_fstatat(int dirfd, const char *path, struct stat *st, int flags) {
+    char buf[PATH_MAX];
+    const char *p = remap_at(dirfd, path, buf, sizeof(buf));
+    if (!p) return -1;
+    return __real_fstatat(dirfd, p, st, flags);
+}
+
 int __wrap_mkdir(const char *path, mode_t mode) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
     if (!p) return -1;
     return __real_mkdir(p, mode);
+}
+
+int __wrap_mkdirat(int dirfd, const char *path, mode_t mode) {
+    char buf[PATH_MAX];
+    const char *p = remap_at(dirfd, path, buf, sizeof(buf));
+    if (!p) return -1;
+    return __real_mkdirat(dirfd, p, mode);
 }
 
 int __wrap_unlink(const char *path) {
@@ -140,6 +201,13 @@ int __wrap_unlink(const char *path) {
     return __real_unlink(p);
 }
 
+int __wrap_unlinkat(int dirfd, const char *path, int flags) {
+    char buf[PATH_MAX];
+    const char *p = remap_at(dirfd, path, buf, sizeof(buf));
+    if (!p) return -1;
+    return __real_unlinkat(dirfd, p, flags);
+}
+
 int __wrap_rmdir(const char *path) {
     char buf[PATH_MAX];
     const char *p = remap_path(path, buf, sizeof(buf));
@@ -147,11 +215,26 @@ int __wrap_rmdir(const char *path) {
     return __real_rmdir(p);
 }
 
+int __wrap_renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
+    char oldbuf[PATH_MAX];
+    char newbuf[PATH_MAX];
+    const char *oldp = remap_at(olddirfd, oldpath, oldbuf, sizeof(oldbuf));
+    if (!oldp) return -1;
+    const char *newp = remap_at(newdirfd, newpath, newbuf, sizeof(newbuf));
+    if (!newp) return -1;
+    return __real_renameat(olddirfd, oldp, newdirfd, newp);
+}
+
+ssize_t __wrap_readlink(const char *path, char *outbuf, size_t bufsiz) {
+    char buf[PATH_MAX];
+    const char *p = remap_path(path, buf, sizeof(buf));
+    if (!p) return -1;
+    return __real_readlink(p, outbuf, bufsiz);
+}
+
 int __wrap_faccessat(int dirfd, const char *path, int mode, int flags) {
     char buf[PATH_MAX];
-    const char *p = (dirfd == AT_FDCWD || (path && path[0] == '/'))
-        ? remap_path(path, buf, sizeof(buf))
-        : path;
+    const char *p = remap_at(dirfd, path, buf, sizeof(buf));
     if (!p) return -1;
     int rc = __real_faccessat(dirfd, p, mode, flags);
     if (rc != 0 && (flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW)) != 0 &&

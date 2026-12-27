@@ -11,8 +11,8 @@ Guidelines for contributors and coding agents working in **`Blood-Browser-Termux
 
 | Path | Purpose |
 |---|---|
-| `android-api28-compat.c` | Single-file Bionic API 28 + Termux shim (`/tmp`, `/etc/resolv.conf`, `/data` `O_PATH`, `faccessat`, 4 API 28 symbols) |
-| `.github/workflows/build-android.yml` | Weekly + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, NDK `r27c` sysroot) |
+| `android-api28-compat.c` | Single-file Bionic API 28 + Termux shim (12 wrapped path calls for `/tmp`, `/etc/resolv.conf`, `/etc/hosts`, `/etc/fonts`, `/usr/share/fonts`, `/usr/share/zoneinfo`, plus `/data` `O_PATH`, strict `faccessat`, 4 API 28 symbols) |
+| `.github/workflows/build-android.yml` | Daily + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, NDK `r27c` sysroot) |
 | `install.sh` | POSIX Termux installer with strict tag validation and SHA-256 verification |
 | `README.md` | User-facing documentation |
 | `LICENSE` | MIT License for this repo's scripts and shim |

@@ -7,6 +7,8 @@ set -eu
 REPO="${BLOOD_BROWSER_TERMUX_REPO:-patelakash007/Blood-Browser-Termux}"
 BIN_DIR="${BLOOD_BROWSER_BIN_DIR:-$HOME/.local/bin}"
 VERSION="latest"
+HAS_UPDATE=0
+HAS_VERSION=0
 
 say() { printf '%s\n' "$*"; }
 err() { printf 'blood-browser-termux: %s\n' "$*" >&2; }
@@ -34,13 +36,16 @@ while [ "$#" -gt 0 ]; do
     --version)
       [ "$#" -ge 2 ] || die "--version needs a tag (e.g. v0.1.8)"
       VERSION="$2"
+      HAS_VERSION=1
       shift 2
       ;;
     --version=*)
       VERSION="${1#--version=}"
+      HAS_VERSION=1
       shift
       ;;
     --update)
+      HAS_UPDATE=1
       shift
       ;;
     -h|--help)
@@ -52,6 +57,10 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$HAS_UPDATE" -eq 1 ] && [ "$HAS_VERSION" -eq 1 ]; then
+  die "Cannot combine --update with --version."
+fi
 
 case "$(uname -m)" in
   aarch64|arm64) ;;

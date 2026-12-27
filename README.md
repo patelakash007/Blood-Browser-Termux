@@ -72,9 +72,15 @@ Measured against local HTTP pages and Chromium 159 on the same phone:
 
 ## Current Android Notes
 
-- **Live DNS (`v0.1.8` release asset):** The initial `v0.1.8` build looks for `/etc/resolv.conf` directly, which Android lacks (Termux keeps it at `$PREFIX/etc/resolv.conf`). `android-api28-compat.c` in `main` now remaps `/etc/resolv.conf` → `$PREFIX/etc/resolv.conf` for the next rebuild.
-- **Non-Latin scripts & emoji:** `blood-browser` ships an embedded Latin font (so English dashboards render crisply), but currently reports `system font files: 0` on Android because it checks Linux font paths instead of `/system/fonts/`. For Hindi, Japanese, Arabic, or color emoji screenshots, use Chromium.
-- **Version string:** The initial `v0.1.8` binary prints `blood-browser 0.1.1` (from upstream's unstamped source); future workflow runs stamp the tag via `packaging/version.mjs`.
+- **DNS, fonts, and timezones:** [`android-api28-compat.c`](android-api28-compat.c) remaps Linux paths natively with zero env vars needed:
+  - `/etc/resolv.conf` → `$PREFIX/etc/resolv.conf` (live HTTPS & DNS)
+  - `/etc/hosts` → `$PREFIX/etc/hosts` (fallback `/system/etc/hosts`)
+  - `/etc/fonts` → `$PREFIX/etc/fonts` (Termux `fonts.conf` already includes `/system/fonts` for Hindi, Japanese, Arabic RTL, `₹`, and color emoji)
+  - `/usr/share/fonts` → `/system/fonts` (fallback if `fontconfig` is not installed)
+  - `/usr/share/zoneinfo` → `$PREFIX/share/zoneinfo` (optional: run `pkg install tzdata` if you need named IANA timezones in JavaScript)
+  - `/tmp` → `$TMPDIR`
+- **TLS root certificates:** `blood-browser` bundles `119` trusted roots directly inside the binary.
+- **Version string:** The build workflow stamps the release tag via `packaging/version.mjs` before compiling.
 
 ---
 
@@ -82,13 +88,13 @@ Measured against local HTTP pages and Chromium 159 on the same phone:
 
 Building `blood-browser` from source peaks around ~17 GB of RAM, which is why GitHub Actions (`ubuntu-24.04-arm`, 16 GiB RAM + swap, `BLOOD_JOBS=1`) handles the compile. The finished binary itself only uses ~8–25 MiB of RAM on your phone.
 
-[`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) downloads the official Android NDK `r27c` sysroot + compiler-rt builtins, pairs them with Ubuntu's native ARM64 `clang`/`lld`, and links [`android-api28-compat.c`](android-api28-compat.c) (wrapping `/tmp`, `/etc/resolv.conf`, `/data` `O_PATH` fallback, `faccessat`, and 4 missing API 28 C symbols).
+[`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) downloads the official Android NDK `r27c` sysroot + compiler-rt builtins, pairs them with Ubuntu's native ARM64 `clang`/`lld`, and links [`android-api28-compat.c`](android-api28-compat.c) (wrapping 12 POSIX path calls to remap `/tmp`, `/etc/resolv.conf`, `/etc/hosts`, `/etc/fonts`, `/usr/share/fonts`, and `/usr/share/zoneinfo`, adding the `/data` `O_PATH` fallback, strict `faccessat`, and 4 missing API 28 C symbols).
 
 ---
 
 ## Builds & Maintenance
 
-- **Weekly schedule:** checks every Monday at `07:00 UTC` and builds automatically when a new `context-dot-dev/blood-browser` release appears.
+- **Daily schedule:** checks every day at `07:00 UTC` and builds automatically when a new `context-dot-dev/blood-browser` release appears (skips in seconds if already built).
 - **Manual run:** open **Actions → Build Blood Browser for Termux → Run workflow** and enter `latest` or any tag (e.g. `v0.1.8`).
 - **Installer overrides:** `install.sh` honors `BLOOD_BROWSER_BIN_DIR` and `BLOOD_BROWSER_TERMUX_REPO`.
 
