@@ -12,7 +12,7 @@ Guide for contributors and AI coding agents working in **`Blood-Browser-Termux`*
 | Path | Role |
 |---|---|
 | `android-api28-compat.c` | Bionic API 28 + Termux shim: 12 wrapped POSIX path calls (`/etc/resolv.conf`, `/etc/hosts` with `/system/etc/hosts` fallback, `/etc/fonts`, `/usr/share/fonts` → `/system/fonts`, `/usr/share/zoneinfo`, `/tmp`), `O_PATH` fallback, strict `faccessat`, and 4 API 28 stubs |
-| `.github/workflows/build-android.yml` | Daily (`07:00 UTC`) + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, NDK `r27c` sysroot, `packaging/version.mjs` stamping) |
+| `.github/workflows/build-android.yml` | Every-6-hours (`30 */6 * * *` UTC) + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, NDK `r27c` sysroot, `packaging/version.mjs` stamping) |
 | `install.sh` | POSIX `sh` Termux installer: strict tag validation, `--update`/`--version` conflict guard, redirect fallback for GitHub rate limits, SHA-256 verification, `.bak` backup |
 | `README.md` | User-facing guide and real Termux vs Chromium benchmarks |
 | `LICENSE` | MIT License for this repo's scripts and shim |
@@ -57,6 +57,6 @@ env -u FONTCONFIG_FILE blood-browser markdown https://example.com
 ## Known Gotchas
 
 - `blood-browser run` requires `FILE.js` **before** options (`--allow-origin`, `--allow-private-networks`).
-- Upstream pushes releases very frequently (sometimes several per day); the daily cron at `07:00 UTC` balances freshness against ~16–27 minute ARM64 build times.
+- Upstream pushes releases very frequently (sometimes several per day); the 6-hour cron (`30 */6 * * *` UTC) balances freshness against ~16–27 minute ARM64 build times (skipping in ~13s when already published).
 - `Intl.DateTimeFormat().resolvedOptions().timeZone` returns `"UTC"` until `pkg install tzdata` is installed on Termux.
 - `packaging/version.mjs stamp "$VER"` must run before compilation so `blood-browser version` matches the GitHub Release tag.

@@ -159,7 +159,7 @@ It also includes a read-only `O_PATH` directory-open fallback, restricts `facces
 ## Automatic Updates & Maintenance
 
 - **Upstream pace:** `context-dot-dev/blood-browser` ships rapidly (often multiple releases per day).
-- **Daily build check:** [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) checks every day at **`07:00 UTC` (`12:30 PM IST`)** and builds automatically if a newer upstream release exists (skips in seconds if already published).
+- **6-hour build check:** [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) checks every 6 hours (`00:30, 06:30, 12:30, 18:30 UTC`) and builds automatically if a newer upstream release exists (skips in seconds if already published).
 - **Manual build:** open **Actions → Build Blood Browser for Termux → Run workflow** and enter `latest` or any release tag (e.g. `v0.1.10`).
 - **Installer env vars:** `install.sh` supports `BLOOD_BROWSER_BIN_DIR` and `BLOOD_BROWSER_TERMUX_REPO`.
 
