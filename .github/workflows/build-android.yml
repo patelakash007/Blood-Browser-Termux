@@ -13,6 +13,11 @@ on:
         required: false
         default: true
         type: boolean
+      allow_unlocked_fetch:
+        description: "Fallback to unlocked blood pkg fetch if package.lock drifts"
+        required: false
+        default: false
+        type: boolean
   schedule:
     # Check every 6 hours for new upstream blood-browser releases (skips in seconds if already built)
     - cron: "30 */6 * * *"
@@ -144,10 +149,17 @@ jobs:
             -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
             -c "$GITHUB_WORKSPACE/android-api28-compat.c" -o "$COMPAT_O"
 
+          sh_quote() {
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+          }
+          Q_CLANG_BIN="$(sh_quote "$CLANG_BIN")"
+          Q_SYSROOT="$(sh_quote "$SYSROOT")"
+          Q_RT_AARCH64="$(sh_quote "$RT_DIR/aarch64")"
+          Q_COMPAT_O="$(sh_quote "$COMPAT_O")"
           BUILTINS_A="$(find "$RT_DIR" -name 'libclang_rt.builtins-aarch64-android.a' | head -n 1 || true)"
-          BUILTINS_ARG=""
+          Q_BUILTINS_ARG=""
           if [ -n "$BUILTINS_A" ]; then
-            BUILTINS_ARG="\"$BUILTINS_A\""
+            Q_BUILTINS_ARG="$(sh_quote "$BUILTINS_A")"
           fi
 
           cat <<WRAP > "$GITHUB_WORKSPACE/shim/clang"
@@ -155,16 +167,16 @@ jobs:
           for arg in "\$@"; do
             case "\$arg" in
               -c|-S|-E|-M|-MM|-v|--version|-dumpmachine|-dumpversion|-print-*)
-                exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" "\$@"
+                exec ${Q_CLANG_BIN} --target=aarch64-linux-android28 --sysroot=${Q_SYSROOT} "\$@"
                 ;;
             esac
           done
-          exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" -fuse-ld=lld \
-            -rtlib=compiler-rt -unwindlib=libunwind -L"$RT_DIR/aarch64" "\$@" \
-            "$COMPAT_O" ${BUILTINS_ARG} \
-            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat \
-            -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat \
-            -Wl,--wrap=rmdir -Wl,--wrap=renameat -Wl,--wrap=readlink \
+          exec ${Q_CLANG_BIN} --target=aarch64-linux-android28 --sysroot=${Q_SYSROOT} -fuse-ld=lld \\
+            -rtlib=compiler-rt -unwindlib=libunwind -L${Q_RT_AARCH64} "\$@" \\
+            ${Q_COMPAT_O} ${Q_BUILTINS_ARG} \\
+            -Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=lstat -Wl,--wrap=fstatat \\
+            -Wl,--wrap=mkdir -Wl,--wrap=mkdirat -Wl,--wrap=unlink -Wl,--wrap=unlinkat \\
+            -Wl,--wrap=rmdir -Wl,--wrap=renameat -Wl,--wrap=readlink \\
             -Wl,--wrap=faccessat
           WRAP
           chmod +x "$GITHUB_WORKSPACE/shim/clang"
@@ -193,12 +205,19 @@ jobs:
 
       - name: Fetch locked dependencies
         if: steps.ver.outputs.skip != 'true'
+        env:
+          ALLOW_UNLOCKED: ${{ github.event.inputs.allow_unlocked_fetch || 'false' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/bb-src"
           if ! blood pkg fetch --frozen; then
-            echo "::warning::blood pkg fetch --frozen failed; retrying unlocked blood pkg fetch"
-            blood pkg fetch
+            if [ "$ALLOW_UNLOCKED" = "true" ]; then
+              echo "::warning::blood pkg fetch --frozen failed; retrying unlocked blood pkg fetch (allow_unlocked_fetch=true)"
+              blood pkg fetch
+            else
+              echo "ERROR: blood pkg fetch --frozen failed (re-run workflow with allow_unlocked_fetch=true if upstream lockfile drifted)" >&2
+              exit 1
+            fi
           fi
 
       - name: Cross-compile Blood Browser (android-arm64, BLOOD_JOBS=1)
