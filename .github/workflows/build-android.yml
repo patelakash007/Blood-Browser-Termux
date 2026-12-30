@@ -97,7 +97,12 @@ jobs:
           fi
           BLOOD_PIN="$(sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | head -n 1 || true)"
           if [ -z "$BLOOD_PIN" ]; then
-            BLOOD_PIN="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name' | sed 's/^v//')"
+            BLOOD_PIN="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name')"
+          fi
+          BLOOD_PIN="${BLOOD_PIN#v}"
+          if ! printf '%s\n' "$BLOOD_PIN" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'; then
+            echo "ERROR: Invalid Blood compiler version: $BLOOD_PIN" >&2
+            exit 1
           fi
           printf 'blood_ver=%s\n' "$BLOOD_PIN" >> "$GITHUB_ENV"
           echo "Using Blood compiler version: $BLOOD_PIN"
@@ -191,14 +196,11 @@ jobs:
           BLOOD_BASE="https://github.com/anomalyco/blood/releases/download/v${blood_ver}"
           curl -fsSL "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
           curl -fsSL "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
-          (
-            cd "$RUNNER_TEMP"
-            grep -E " [ *]?${BLOOD_TGZ}\$" BLOOD_SHA256SUMS.txt > blood.sha256
-            [ -s blood.sha256 ] || { echo "ERROR: Missing checksum for ${BLOOD_TGZ}" >&2; exit 1; }
-            sha256sum -c blood.sha256
-          )
+          expected_sha="$(awk -v name="$BLOOD_TGZ" '$2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
+          [ -n "$expected_sha" ] || { echo "ERROR: Missing checksum for ${BLOOD_TGZ}" >&2; exit 1; }
+          printf '%s  %s\n' "$expected_sha" "$RUNNER_TEMP/${BLOOD_TGZ}" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/${BLOOD_TGZ}" -C "$HOME/.blood-host"
-          rm -f "$RUNNER_TEMP/${BLOOD_TGZ}" "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt" "$RUNNER_TEMP/blood.sha256"
+          rm -f "$RUNNER_TEMP/${BLOOD_TGZ}" "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
           echo "$HOME/.blood-host" >> "$GITHUB_PATH"
           echo "BLOOD_STD_STORE=$HOME/.blood-host/std-store" >> "$GITHUB_ENV"
           "$HOME/.blood-host/blood" --version

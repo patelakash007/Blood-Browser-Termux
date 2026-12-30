@@ -36,7 +36,7 @@ is_valid_tag() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      [ "$#" -ge 2 ] || die "--version needs a tag (e.g. v0.1.8)"
+      [ "$#" -ge 2 ] || die "--version needs a tag (e.g. v0.1.12)"
       VERSION="$2"
       HAS_VERSION=1
       shift 2
