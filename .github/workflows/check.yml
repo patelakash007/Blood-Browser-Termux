@@ -18,32 +18,190 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install clang and shellcheck
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang shellcheck >/dev/null
+          sudo apt-get install -y -qq clang shellcheck binutils >/dev/null
 
-      - name: Compile-check android-api28-compat.c
+      - name: Compile-check android-api28-compat.c (Android NDK API 28 + host)
         run: |
+          set -euo pipefail
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_HOME" ] || [ ! -d "$NDK_HOME" ]; then
+            NDK_HOME="$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          NDK_CLANG="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          [ -x "$NDK_CLANG" ] || { echo "ERROR: Preinstalled Android NDK clang not found at $NDK_CLANG" >&2; exit 1; }
+
+          "$NDK_CLANG" -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
+            -c android-api28-compat.c -o "$RUNNER_TEMP/compat-api28.o"
+          SYMS="$(nm -g "$RUNNER_TEMP/compat-api28.o")"
+          for sym in copy_file_range getloadavg dlinfo memfd_create; do
+            grep -Eq " T ${sym}$" <<< "$SYMS" || { echo "ERROR: Missing API 28 compat symbol: $sym" >&2; exit 1; }
+          done
+          rm -f "$RUNNER_TEMP/compat-api28.o"
+
           clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC \
-            -c android-api28-compat.c -o "$RUNNER_TEMP/compat.o"
-          rm -f "$RUNNER_TEMP/compat.o"
+            -c android-api28-compat.c -o "$RUNNER_TEMP/compat-host.o"
+          rm -f "$RUNNER_TEMP/compat-host.o"
 
-      - name: Check install.sh syntax and shellcheck
+      - name: Check install.sh syntax, shellcheck, and smoke tests
         run: |
+          set -euo pipefail
           sh -n install.sh
+          bash -n install.sh
           shellcheck -s sh install.sh
 
-      - name: Verify --wrap parity and workflow YAML
-        run: |
-          python3 - <<'PY'
-          import glob, re, sys, yaml
+          SMOKE="$(mktemp -d "$RUNNER_TEMP/install-smoke.XXXXXX")"
+          trap 'rm -rf "$SMOKE"' EXIT
+          mkdir -p "$SMOKE/stubs" "$SMOKE/bin" "$SMOKE/assets"
 
+          cat <<'EOF' > "$SMOKE/stubs/gh"
+          #!/bin/sh
+          exit 1
+          EOF
+          cat <<'EOF' > "$SMOKE/stubs/uname"
+          #!/bin/sh
+          if [ "${1:-}" = "-m" ]; then
+            echo "aarch64"
+          else
+            exec /usr/bin/uname "$@"
+          fi
+          EOF
+          cat <<'EOF' > "$SMOKE/stubs/curl"
+          #!/bin/sh
+          set -eu
+          OUT=""
+          URL=""
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o) OUT="$2"; shift 2 ;;
+              http://*|https://*) URL="$1"; shift ;;
+              *) shift ;;
+            esac
+          done
+          case "$URL" in
+            */releases/latest)
+              printf '{"tag_name": "%s"}\n' "$SMOKE_LATEST_TAG"
+              ;;
+            */SHA256SUMS.txt)
+              cp -f "$SMOKE_ASSET_DIR/SHA256SUMS.txt" "$OUT"
+              ;;
+            */blood-browser-android-arm64)
+              cp -f "$SMOKE_ASSET_DIR/blood-browser-android-arm64" "$OUT"
+              ;;
+            *)
+              echo "Unexpected URL: $URL" >&2
+              exit 1
+              ;;
+          esac
+          EOF
+          chmod +x "$SMOKE/stubs/gh" "$SMOKE/stubs/uname" "$SMOKE/stubs/curl"
+
+          make_payload() {
+            ver="$1"
+            rc="$2"
+            cat <<EOF > "$SMOKE/assets/blood-browser-android-arm64"
+          #!/bin/sh
+          echo "blood-browser ${ver}"
+          exit ${rc}
+          EOF
+            chmod 755 "$SMOKE/assets/blood-browser-android-arm64"
+            (cd "$SMOKE/assets" && LC_ALL=C sha256sum blood-browser-android-arm64 > SHA256SUMS.txt)
+          }
+
+          # 1. Fresh install
+          make_payload "0.1.12" 0
+          PATH="$SMOKE/stubs:$PATH" \
+            SMOKE_ASSET_DIR="$SMOKE/assets" \
+            SMOKE_LATEST_TAG="v0.1.12" \
+            BLOOD_BROWSER_BIN_DIR="$SMOKE/bin" \
+            sh install.sh --version v0.1.12
+          [ "$("$SMOKE/bin/blood-browser" version)" = "blood-browser 0.1.12" ]
+          [ ! -e "$SMOKE/bin/blood-browser.bak" ]
+
+          # 2. Update install (must exit 0 and back up prior binary)
+          make_payload "0.1.13" 0
+          PATH="$SMOKE/stubs:$PATH" \
+            SMOKE_ASSET_DIR="$SMOKE/assets" \
+            SMOKE_LATEST_TAG="v0.1.13" \
+            BLOOD_BROWSER_BIN_DIR="$SMOKE/bin" \
+            sh install.sh --update
+          [ "$("$SMOKE/bin/blood-browser" version)" = "blood-browser 0.1.13" ]
+          [ "$("$SMOKE/bin/blood-browser.bak" version)" = "blood-browser 0.1.12" ]
+
+          # 3. Broken binary must fail BEFORE touching live binary or .bak
+          make_payload "0.1.14" 1
+          if PATH="$SMOKE/stubs:$PATH" \
+            SMOKE_ASSET_DIR="$SMOKE/assets" \
+            SMOKE_LATEST_TAG="v0.1.14" \
+            BLOOD_BROWSER_BIN_DIR="$SMOKE/bin" \
+            sh install.sh --version v0.1.14; then
+            echo "ERROR: Expected failing binary to abort install" >&2
+            exit 1
+          fi
+          [ "$("$SMOKE/bin/blood-browser" version)" = "blood-browser 0.1.13" ]
+          [ "$("$SMOKE/bin/blood-browser.bak" version)" = "blood-browser 0.1.12" ]
+
+      - name: Verify --wrap parity, workflow YAML, and workflow shellcheck
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, re, subprocess, sys, tempfile, yaml
+
+          builtin_envs = [
+              "GITHUB_OUTPUT",
+              "GITHUB_ENV",
+              "GITHUB_PATH",
+              "GITHUB_WORKSPACE",
+              "RUNNER_TEMP",
+              "ANDROID_NDK_LATEST_HOME",
+              "ANDROID_NDK_HOME",
+          ]
+
+          failed = False
           for wf in sorted(glob.glob(".github/workflows/*.yml")):
               with open(wf, encoding="utf-8") as f:
-                  yaml.safe_load(f)
+                  data = yaml.safe_load(f)
               print(f"YAML ok: {wf}")
+
+              wf_env = list((data.get("env") or {}).keys())
+              for jname, job in (data.get("jobs") or {}).items():
+                  job_env = list((job.get("env") or {}).keys())
+                  for i, step in enumerate(job.get("steps") or []):
+                      run_src = step.get("run")
+                      if not run_src:
+                          continue
+                      step_name = step.get("name", f"step-{i}")
+                      step_env = list((step.get("env") or {}).keys())
+                      env_keys = sorted(set(builtin_envs + wf_env + job_env + step_env))
+                      sanitized = re.sub(r'\$\{\{[^}]+\}\}', 'GHA_EXPR', run_src)
+                      header = "#!/usr/bin/env bash\n" + "".join(
+                          f"{k}=''\nexport {k}\n" for k in env_keys
+                      )
+                      with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+                          tf.write(header + sanitized)
+                          tpath = tf.name
+                      try:
+                          res = subprocess.run(
+                              ["shellcheck", "-s", "bash", tpath],
+                              capture_output=True,
+                              text=True,
+                          )
+                          if res.returncode != 0:
+                              print(f"ERROR: shellcheck failed for {wf} :: {jname} :: {step_name}", file=sys.stderr)
+                              print(res.stdout, file=sys.stderr)
+                              failed = True
+                      finally:
+                          os.unlink(tpath)
+
+          if failed:
+              sys.exit(1)
+          print("Workflow shellcheck ok")
 
           c_src = open("android-api28-compat.c", encoding="utf-8").read()
           wf_src = open(".github/workflows/build-android.yml", encoding="utf-8").read()

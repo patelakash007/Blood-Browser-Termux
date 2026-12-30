@@ -21,7 +21,11 @@ Usage: install.sh [options]
   --update        Install the latest release
   -h, --help      Show this help
 
-Existing binaries at ~/.local/bin/blood-browser are backed up to .bak before overwrite.
+Environment variables:
+  BLOOD_BROWSER_BIN_DIR       Install directory (default: ~/.local/bin)
+  BLOOD_BROWSER_TERMUX_REPO   GitHub repo owner/name (default: patelakash007/Blood-Browser-Termux)
+
+Existing binaries at $BLOOD_BROWSER_BIN_DIR/blood-browser are backed up to .bak before overwrite.
 EOF
 }
 
@@ -31,6 +35,14 @@ is_valid_tag() {
     ""|*..*|*[!A-Za-z0-9._-]*) return 1 ;;
   esac
   printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'
+}
+
+is_valid_repo() {
+  repo="$1"
+  case "$repo" in
+    ""|*..*|*[!A-Za-z0-9._/-]*) return 1 ;;
+  esac
+  printf '%s\n' "$repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -64,6 +76,8 @@ if [ "$HAS_UPDATE" -eq 1 ] && [ "$HAS_VERSION" -eq 1 ]; then
   die "Cannot combine --update with --version."
 fi
 
+is_valid_repo "$REPO" || die "Invalid repository: $REPO"
+
 case "$(uname -m)" in
   aarch64|arm64) ;;
   *) die "This installer is for arm64/aarch64 Android devices (detected: $(uname -m))." ;;
@@ -79,10 +93,10 @@ if [ "$VERSION" = "latest" ]; then
     TAG="$(gh api "repos/${REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
   fi
   if [ -z "$TAG" ]; then
-    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    TAG="$(curl -fsSL --connect-timeout 20 --max-time 30 "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
   fi
   if [ -z "$TAG" ]; then
-    LOC="$(curl -fsSI --connect-timeout 20 "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
+    LOC="$(curl -fsSI --connect-timeout 20 --max-time 30 "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
     TAG="${LOC##*/}"
   fi
   [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
@@ -102,9 +116,9 @@ TMP="$(mktemp -d "$WORK_BASE/blood-browser-termux.XXXXXX")"
 STAGE_NEW=""
 BAK_NEW=""
 cleanup() {
-  rm -rf "$TMP"
-  [ -n "$STAGE_NEW" ] && rm -f "$STAGE_NEW"
-  [ -n "$BAK_NEW" ] && rm -f "$BAK_NEW"
+  rm -rf "$TMP" || true
+  if [ -n "$STAGE_NEW" ]; then rm -f "$STAGE_NEW" || true; fi
+  if [ -n "$BAK_NEW" ]; then rm -f "$BAK_NEW" || true; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -122,37 +136,29 @@ download() {
 download "SHA256SUMS.txt"
 download "blood-browser-android-arm64"
 
-expected="$(awk '$2 == "blood-browser-android-arm64" || $2 == "*blood-browser-android-arm64" { print $1; exit }' "$TMP/SHA256SUMS.txt")"
+expected="$(awk '{ sub(/\r$/, ""); if ($2 == "blood-browser-android-arm64" || $2 == "*blood-browser-android-arm64") { print $1; exit } }' "$TMP/SHA256SUMS.txt")"
 [ -n "$expected" ] || die "Missing checksum for blood-browser-android-arm64 in SHA256SUMS.txt"
 actual="$(sha256sum "$TMP/blood-browser-android-arm64" | awk '{ print $1 }')"
 [ "$expected" = "$actual" ] || die "SHA-256 mismatch! Expected ${expected}, got ${actual}"
 
 mkdir -p "$BIN_DIR"
-STAGE_NEW="$BIN_DIR/.blood-browser.new.$$"
-BAK_NEW="$BIN_DIR/.blood-browser.bak.new.$$"
+STAGE_NEW="$(mktemp "$BIN_DIR/.blood-browser.new.XXXXXX")"
 cp -f "$TMP/blood-browser-android-arm64" "$STAGE_NEW"
 chmod 755 "$STAGE_NEW"
 
-HAD_PREV=0
+if ! VER_OUT="$("$STAGE_NEW" version 2>&1)"; then
+  die "Downloaded binary failed to run: ${VER_OUT}"
+fi
+
 if [ -f "$BIN_DIR/blood-browser" ]; then
-  HAD_PREV=1
+  BAK_NEW="$(mktemp "$BIN_DIR/.blood-browser.bak.XXXXXX")"
   cp -f "$BIN_DIR/blood-browser" "$BAK_NEW"
+  chmod 755 "$BAK_NEW"
   mv -f "$BAK_NEW" "$BIN_DIR/blood-browser.bak"
   BAK_NEW=""
 fi
 mv -f "$STAGE_NEW" "$BIN_DIR/blood-browser"
 STAGE_NEW=""
-
-if ! VER_OUT="$("$BIN_DIR/blood-browser" version 2>&1)"; then
-  err "Installed binary failed to run: ${VER_OUT}"
-  if [ "$HAD_PREV" -eq 1 ] && [ -f "$BIN_DIR/blood-browser.bak" ]; then
-    mv -f "$BIN_DIR/blood-browser.bak" "$BIN_DIR/blood-browser"
-    err "Restored previous binary from ${BIN_DIR}/blood-browser.bak"
-  else
-    rm -f "$BIN_DIR/blood-browser"
-  fi
-  exit 1
-fi
 
 say ""
 say "Done! Installed:"

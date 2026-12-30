@@ -149,7 +149,7 @@ Android puts config files, fonts, and temp storage in different places than desk
 | `/usr/share/zoneinfo` | `$PREFIX/share/zoneinfo` | Named JS IANA timezones *(install `pkg install tzdata`)* |
 | `/tmp` | `$TMPDIR` | Termux temp files |
 
-It also includes a read-only `O_PATH` directory-open fallback, restricts `faccessat` retries to unsupported-flag errors (`EINVAL` / `EOPNOTSUPP` / `ENOSYS`), preserves `errno` on fallbacks, and supplies 4 symbols missing in Android API 28 (`copy_file_range`, `memfd_create`, `getloadavg`, `dlinfo`).
+It caches `PREFIX`/`TMPDIR` once at startup (keeping wrapped syscalls async-signal-safe), includes a read-only `O_PATH` directory-open fallback, restricts `faccessat` retries to unsupported-flag errors (`EINVAL` / `EOPNOTSUPP` / `ENOSYS`), preserves `errno` on fallbacks, resolves `copy_file_range`, `memfd_create`, and `getloadavg` via `dlsym(RTLD_NEXT, ...)` (returning `ENOSYS` safely on older Android versions instead of triggering seccomp `SIGSYS`), and stubs `dlinfo`.
 
 - **TLS certificates:** `119` trusted roots are already built inside `blood-browser`.
 - **JS timezones:** `Intl.DateTimeFormat().resolvedOptions().timeZone` returns `"UTC"` unless `pkg install tzdata` is installed.

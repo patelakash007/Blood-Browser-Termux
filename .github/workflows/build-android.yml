@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "context-dot-dev/blood-browser tag to build (e.g. v0.1.8 or latest)"
+        description: "context-dot-dev/blood-browser tag to build (e.g. v0.1.12 or latest)"
         required: false
         default: "latest"
         type: string
@@ -14,7 +14,7 @@ on:
         default: true
         type: boolean
       allow_unlocked_fetch:
-        description: "Fallback to unlocked blood pkg fetch if package.lock drifts"
+        description: "Allow package.lock drift during blood pkg fetch"
         required: false
         default: false
         type: boolean
@@ -23,7 +23,7 @@ on:
     - cron: "30 */6 * * *"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-blood-browser
@@ -33,9 +33,14 @@ jobs:
   build-android-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    outputs:
+      skip: ${{ steps.ver.outputs.skip }}
+      tag: ${{ steps.ver.outputs.tag }}
     steps:
       - name: Checkout Blood-Browser-Termux
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve upstream Blood Browser version
         id: ver
@@ -57,7 +62,7 @@ jobs:
           case "$TAG" in
             ""|*..*|*[!A-Za-z0-9._-]*) echo "ERROR: Invalid tag: $TAG" >&2; exit 1 ;;
           esac
-          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'; then
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$' <<< "$TAG"; then
             echo "ERROR: Invalid tag: $TAG" >&2
             exit 1
           fi
@@ -71,7 +76,7 @@ jobs:
               echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
-            elif ! printf '%s\n' "$ERR_OUT" | grep -qi "release not found"; then
+            elif ! grep -qi "release not found" <<< "$ERR_OUT"; then
               echo "ERROR: Failed to check existing release $TAG: $ERR_OUT" >&2
               exit 1
             fi
@@ -81,7 +86,6 @@ jobs:
       - name: Clone unmodified context-dot-dev/blood-browser
         if: steps.ver.outputs.skip != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ver.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
@@ -90,21 +94,33 @@ jobs:
             https://github.com/context-dot-dev/blood-browser.git "$GITHUB_WORKSPACE/bb-src"
           cd "$GITHUB_WORKSPACE/bb-src"
           if [ -f packaging/version.mjs ] && command -v node >/dev/null 2>&1; then
-            if printf '%s\n' "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$VER"; then
               node packaging/version.mjs stamp "$VER"
             fi
             grep -n 'pub const VERSION' pkg/app/main.blood || true
           fi
-          BLOOD_PIN="$(sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | head -n 1 || true)"
+
+      - name: Resolve pinned Blood compiler version
+        id: blood_ver
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/bb-src"
+          BLOOD_PIN="$(sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' workspace.blood | sed -n '1p' || true)"
           if [ -z "$BLOOD_PIN" ]; then
             BLOOD_PIN="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name')"
           fi
           BLOOD_PIN="${BLOOD_PIN#v}"
-          if ! printf '%s\n' "$BLOOD_PIN" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$'; then
+          case "$BLOOD_PIN" in
+            ""|*..*|*[!A-Za-z0-9._-]*) echo "ERROR: Invalid Blood compiler version: $BLOOD_PIN" >&2; exit 1 ;;
+          esac
+          if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$' <<< "$BLOOD_PIN"; then
             echo "ERROR: Invalid Blood compiler version: $BLOOD_PIN" >&2
             exit 1
           fi
-          printf 'blood_ver=%s\n' "$BLOOD_PIN" >> "$GITHUB_ENV"
+          printf 'version=%s\n' "$BLOOD_PIN" >> "$GITHUB_OUTPUT"
           echo "Using Blood compiler version: $BLOOD_PIN"
 
       - name: Free disk and provision max RAM + swap
@@ -119,15 +135,19 @@ jobs:
           free -h
 
       - name: Install ARM64 clang, lld, and Android NDK r27c sysroot
+        id: ndk
         if: steps.ver.outputs.skip != 'true'
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld unzip curl binutils >/dev/null
-          clang --version | head -n 1
+          CLANG_VER="$(clang --version)"
+          printf '%s\n' "${CLANG_VER%%$'\n'*}"
 
           NDK_SHA256="59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc"
-          curl -fsSL "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip" -o "$RUNNER_TEMP/ndk.zip"
+          curl -fsSL --retry 3 --connect-timeout 20 \
+            "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip" \
+            -o "$RUNNER_TEMP/ndk.zip"
           printf '%s  %s\n' "$NDK_SHA256" "$RUNNER_TEMP/ndk.zip" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ndk-extract"
           unzip -q "$RUNNER_TEMP/ndk.zip" \
@@ -161,7 +181,7 @@ jobs:
           Q_SYSROOT="$(sh_quote "$SYSROOT")"
           Q_RT_AARCH64="$(sh_quote "$RT_DIR/aarch64")"
           Q_COMPAT_O="$(sh_quote "$COMPAT_O")"
-          BUILTINS_A="$(find "$RT_DIR" -name 'libclang_rt.builtins-aarch64-android.a' | head -n 1 || true)"
+          BUILTINS_A="$(find "$RT_DIR" -name 'libclang_rt.builtins-aarch64-android.a' -print -quit || true)"
           Q_BUILTINS_ARG=""
           if [ -n "$BUILTINS_A" ]; then
             Q_BUILTINS_ARG="$(sh_quote "$BUILTINS_A")"
@@ -185,18 +205,20 @@ jobs:
             -Wl,--wrap=faccessat
           WRAP
           chmod +x "$GITHUB_WORKSPACE/shim/clang"
-          echo "NDK_WRAPPER=$GITHUB_WORKSPACE/shim/clang" >> "$GITHUB_ENV"
+          printf 'wrapper=%s\n' "$GITHUB_WORKSPACE/shim/clang" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Blood compiler (linux-arm64)
         if: steps.ver.outputs.skip != 'true'
+        env:
+          BLOOD_VER: ${{ steps.blood_ver.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.blood-host"
-          BLOOD_TGZ="blood-${blood_ver}-linux-arm64.tar.gz"
-          BLOOD_BASE="https://github.com/anomalyco/blood/releases/download/v${blood_ver}"
-          curl -fsSL "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
-          curl -fsSL "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
-          expected_sha="$(awk -v name="$BLOOD_TGZ" '$2 == name || $2 == "*" name { print $1; exit }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
+          BLOOD_TGZ="blood-${BLOOD_VER}-linux-arm64.tar.gz"
+          BLOOD_BASE="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+          curl -fsSL --retry 3 --connect-timeout 20 "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
+          curl -fsSL --retry 3 --connect-timeout 20 "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
+          expected_sha="$(awk -v name="$BLOOD_TGZ" '{ sub(/\r$/, ""); if ($2 == name || $2 == "*" name) { print $1; exit } }' "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt")"
           [ -n "$expected_sha" ] || { echo "ERROR: Missing checksum for ${BLOOD_TGZ}" >&2; exit 1; }
           printf '%s  %s\n' "$expected_sha" "$RUNNER_TEMP/${BLOOD_TGZ}" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/${BLOOD_TGZ}" -C "$HOME/.blood-host"
@@ -212,43 +234,51 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/bb-src"
-          if ! blood pkg fetch --frozen; then
+          blood pkg fetch
+          if ! git diff --exit-code -- package.lock; then
             if [ "$ALLOW_UNLOCKED" = "true" ]; then
-              echo "::warning::blood pkg fetch --frozen failed; retrying unlocked blood pkg fetch (allow_unlocked_fetch=true)"
-              blood pkg fetch
+              echo "::warning::package.lock drifted during blood pkg fetch (allow_unlocked_fetch=true)"
             else
-              echo "ERROR: blood pkg fetch --frozen failed (re-run workflow with allow_unlocked_fetch=true if upstream lockfile drifted)" >&2
+              echo "ERROR: package.lock changed during blood pkg fetch (re-run workflow with allow_unlocked_fetch=true if upstream lockfile drifted)" >&2
               exit 1
             fi
           fi
 
       - name: Cross-compile Blood Browser (android-arm64, BLOOD_JOBS=1)
         if: steps.ver.outputs.skip != 'true'
+        env:
+          NDK_WRAPPER: ${{ steps.ndk.outputs.wrapper }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/bb-src"
           BIN="$GITHUB_WORKSPACE/upload/blood-browser-android-arm64"
           BLOOD_CPU=generic BLOOD_OBJ_CACHE=0 BLOOD_JOBS=1 BLOOD_CC="$NDK_WRAPPER" \
-            blood build --release --target android-arm64 app.main \
+            blood build --release --frozen --target android-arm64 app.main \
             -o "$BIN" 2>&1 | tee "$GITHUB_WORKSPACE/meta/build.log"
 
           FILE_OUT="$(file "$BIN")"
+          PHDRS="$(readelf -l "$BIN")"
+          NEEDED="$(readelf -d "$BIN" | grep -i NEEDED || true)"
           echo "$FILE_OUT"
-          readelf -l "$BIN" | grep -i interpreter || true
-          readelf -d "$BIN" | grep -i NEEDED || true
+          grep -i interpreter <<< "$PHDRS" || true
+          printf '%s\n' "$NEEDED"
 
-          echo "$FILE_OUT" | grep -qi "ARM aarch64" || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
-          if ! echo "$FILE_OUT" | grep -qi "stripped" || echo "$FILE_OUT" | grep -qi "not stripped"; then
+          grep -qi "ARM aarch64" <<< "$FILE_OUT" || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
+          if ! grep -qi "stripped" <<< "$FILE_OUT" || grep -qi "not stripped" <<< "$FILE_OUT"; then
             echo "ERROR: Expected a stripped binary!" >&2
             exit 1
           fi
-          readelf -l "$BIN" | grep -q "/system/bin/linker64" || { echo "ERROR: Missing Android linker64" >&2; exit 1; }
-          if readelf -d "$BIN" | grep -i NEEDED | grep -qE "libc\.so\.6|ld-linux"; then
+          grep -q "/system/bin/linker64" <<< "$PHDRS" || { echo "ERROR: Missing Android linker64" >&2; exit 1; }
+          if grep -qE "libc\.so\.6|ld-linux" <<< "$NEEDED"; then
             echo "ERROR: Unexpected glibc dependency!" >&2
             exit 1
           fi
 
-          (cd "$GITHUB_WORKSPACE/upload" && sha256sum blood-browser-android-arm64 > SHA256SUMS.txt)
+          (
+            cd "$GITHUB_WORKSPACE/upload"
+            LC_ALL=C sha256sum blood-browser-android-arm64 > "$RUNNER_TEMP/SHA256SUMS.txt"
+            mv -f "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt
+          )
           ls -lh "$GITHUB_WORKSPACE/upload"
           cat "$GITHUB_WORKSPACE/upload/SHA256SUMS.txt"
 
@@ -258,6 +288,7 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
           REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
+          BLOOD_VER: ${{ steps.blood_ver.outputs.version }}
         run: |
           set -euo pipefail
           SZ="$(awk -v b="$(stat -c%s "$GITHUB_WORKSPACE/upload/blood-browser-android-arm64")" 'BEGIN { printf "%.1f MiB", b / 1048576 }')"
@@ -273,7 +304,7 @@ jobs:
             echo "\`\`\`"
             echo ""
             echo "### Assets"
-            echo "- \`blood-browser-android-arm64\` — **${SZ}** (\`/system/bin/linker64\`, API 28+, Blood \`${blood_ver}\`)"
+            echo "- \`blood-browser-android-arm64\` — **${SZ}** (\`/system/bin/linker64\`, API 28+, Blood \`${BLOOD_VER}\`)"
             echo "- \`SHA256SUMS.txt\` — SHA-256 checksum"
             echo ""
             echo "### Native Termux Notes"
@@ -291,22 +322,46 @@ jobs:
             meta/
           if-no-files-found: error
 
+  publish-release:
+    needs: build-android-arm64
+    if: needs.build-android-arm64.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-browser-${{ needs.build-android-arm64.outputs.tag }}-android-arm64
+          path: artifact
+
+      - name: Verify artifact checksum
+        run: |
+          set -euo pipefail
+          cd artifact/upload
+          expected_sha="$(awk '{ sub(/\r$/, ""); if ($2 == "blood-browser-android-arm64" || $2 == "*blood-browser-android-arm64") { print $1; exit } }' SHA256SUMS.txt)"
+          [ -n "$expected_sha" ] || { echo "ERROR: Missing checksum for blood-browser-android-arm64" >&2; exit 1; }
+          printf '%s  %s\n' "$expected_sha" "blood-browser-android-arm64" | sha256sum -c -
+
       - name: Publish GitHub Release
-        if: steps.ver.outputs.skip != 'true' && (github.event_name == 'schedule' || github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.ver.outputs.tag }}
+          TAG: ${{ needs.build-android-arm64.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$REPO" --clobber "$GITHUB_WORKSPACE"/upload/*
+            gh release upload "$TAG" --repo "$REPO" --clobber \
+              artifact/upload/blood-browser-android-arm64 \
+              artifact/upload/SHA256SUMS.txt
             gh release edit "$TAG" --repo "$REPO" \
               --title "Blood Browser ${TAG} (Termux android-arm64)" \
-              --notes-file "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md"
+              --notes-file artifact/meta/RELEASE_NOTES.md
           else
             gh release create "$TAG" --repo "$REPO" \
               --title "Blood Browser ${TAG} (Termux android-arm64)" \
-              --notes-file "$GITHUB_WORKSPACE/meta/RELEASE_NOTES.md" \
-              "$GITHUB_WORKSPACE"/upload/*
+              --notes-file artifact/meta/RELEASE_NOTES.md \
+              artifact/upload/blood-browser-android-arm64 \
+              artifact/upload/SHA256SUMS.txt
           fi

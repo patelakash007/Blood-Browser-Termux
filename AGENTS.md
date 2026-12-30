@@ -11,11 +11,12 @@ Guide for contributors and AI coding agents working in **`Blood-Browser-Termux`*
 
 | Path | Role |
 |---|---|
-| `android-api28-compat.c` | Bionic API 28 + Termux shim: 12 wrapped POSIX path calls (`/etc/resolv.conf`, `/etc/hosts` with `/system/etc/hosts` fallback, `/etc/fonts`, `/usr/share/fonts` → `/system/fonts`, `/usr/share/zoneinfo`, `/tmp`), `O_PATH` fallback, strict `faccessat`, and 4 API 28 stubs |
-| `.github/workflows/build-android.yml` | Every-6-hours (`30 */6 * * *` UTC) + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, verified NDK `r27c` sysroot & Blood tarball, strict `--frozen` fetch with optional `allow_unlocked_fetch` dispatch override, `packaging/version.mjs` stamping) |
-| `.github/workflows/check.yml` | Fast push/PR validation workflow (`clang -Werror...`, `sh -n`, `shellcheck -s sh`, `--wrap` parity, YAML lint) |
-| `install.sh` | POSIX `sh` Termux installer: strict tag validation, `--update`/`--version` conflict guard, redirect fallback for GitHub rate limits, SHA-256 verification, `.bak` backup |
+| `android-api28-compat.c` | Bionic API 28 + Termux shim: 12 wrapped POSIX path calls with startup-cached `PREFIX`/`TMPDIR` and `noinline` remap slow paths (`/etc/resolv.conf`, `/etc/hosts` with `/system/etc/hosts` fallback, `/etc/fonts`, `/usr/share/fonts` → `/system/fonts`, `/usr/share/zoneinfo`, `/tmp`), `O_PATH` fallback, strict `faccessat`, and seccomp-safe `dlsym(RTLD_NEXT, ...)` resolution for `copy_file_range`/`memfd_create`/`getloadavg` plus `dlinfo` stub |
+| `.github/workflows/build-android.yml` | Every-6-hours (`30 */6 * * *` UTC) + manual `ubuntu-24.04-arm` build (`contents: read`, `persist-credentials: false`, 16 GiB RAM + swap, `BLOOD_JOBS=1`, verified NDK `r27c` sysroot & Blood tarball, `blood pkg fetch` + `package.lock` diff check + `blood build --frozen`, `packaging/version.mjs` stamping) with separate `publish-release` job (`contents: write`) |
+| `.github/workflows/check.yml` | Fast push/PR validation workflow (Android NDK API 28 + host `clang -Werror...`, `sh -n`/`bash -n`/`shellcheck -s sh`, offline `install.sh` smoke tests, `--wrap` parity, YAML lint, and workflow `shellcheck`) |
+| `install.sh` | POSIX `sh` Termux installer: strict tag & repo validation, `--update`/`--version` conflict guard, redirect fallback for GitHub rate limits, SHA-256 verification, pre-swap `version` smoke test, `mktemp` staging, and `.bak` backup |
 | `README.md` | User-facing guide and real Termux vs Chromium benchmarks |
+| `.gitignore` | Ignores local build artifacts, upstream clones (`bb-src/`), and `SHA256SUMS.txt` |
 | `LICENSE` | MIT License for this repo's scripts and shim |
 
 ## Rules & Invariants
