@@ -1,0 +1,8 @@
+# Build artifacts and upstream clones (never commit binaries)
+blood-browser-android-arm64
+*.o
+bb-src/
+shim/
+upload/
+meta/
+SHA256SUMS.txt

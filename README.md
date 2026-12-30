@@ -36,7 +36,7 @@ source ~/.bashrc
 curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Browser-Termux/main/install.sh | sh -s -- --update
 
 # Install a specific release tag (cannot be combined with --update)
-curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Browser-Termux/main/install.sh | sh -s -- --version v0.1.10
+curl -fsSL https://raw.githubusercontent.com/patelakash007/Blood-Browser-Termux/main/install.sh | sh -s -- --version v0.1.12
 
 # Remove from your phone
 rm -f ~/.local/bin/blood-browser ~/.local/bin/blood-browser.bak
@@ -76,7 +76,7 @@ blood-browser mcp
 
 ## Real Termux Benchmarks vs Chromium
 
-Measured on a real Android phone in Termux (`arm64-v8a`, 7 cores, 5.3 GiB RAM) with **zero extra environment variables**, comparing native **`blood-browser 0.1.8`** against Termux's **`Chromium 159.0.8154.112`**. *(Current release `v0.1.10` keeps the same native build setup and ships ~24 MiB.)*
+Measured on a real Android phone in Termux (`arm64-v8a`, 7 cores, 5.3 GiB RAM) with **zero extra environment variables**, comparing native **`blood-browser 0.1.8`** against Termux's **`Chromium 159.0.8154.112`**. *(Current release `v0.1.12` keeps the same native build setup and ships ~24 MiB.)*
 
 ### Methodology
 
@@ -160,7 +160,7 @@ It also includes a read-only `O_PATH` directory-open fallback, restricts `facces
 
 - **Upstream pace:** `context-dot-dev/blood-browser` ships rapidly (often multiple releases per day).
 - **6-hour build check:** [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) checks every 6 hours (`00:30, 06:30, 12:30, 18:30 UTC`) and builds automatically if a newer upstream release exists (skips in seconds if already published).
-- **Manual build:** open **Actions → Build Blood Browser for Termux → Run workflow** and enter `latest` or any release tag (e.g. `v0.1.10`).
+- **Manual build:** open **Actions → Build Blood Browser for Termux → Run workflow** and enter `latest` or any release tag (e.g. `v0.1.12`).
 - **Installer env vars:** `install.sh` supports `BLOOD_BROWSER_BIN_DIR` and `BLOOD_BROWSER_TERMUX_REPO`.
 
 ---

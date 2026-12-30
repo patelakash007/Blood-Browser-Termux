@@ -17,9 +17,11 @@ die() { err "$*"; exit 1; }
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
-  --version TAG   Install exact release tag (e.g. v0.1.8; default: latest)
-  --update        Install the latest release (backs up previous binary to .bak)
+  --version TAG   Install exact release tag (e.g. v0.1.12; default: latest)
+  --update        Install the latest release
   -h, --help      Show this help
+
+Existing binaries at ~/.local/bin/blood-browser are backed up to .bak before overwrite.
 EOF
 }
 
@@ -80,7 +82,7 @@ if [ "$VERSION" = "latest" ]; then
     TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
   fi
   if [ -z "$TAG" ]; then
-    LOC="$(curl -fsSI "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
+    LOC="$(curl -fsSI --connect-timeout 20 "https://github.com/${REPO}/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -n 1 || true)"
     TAG="${LOC##*/}"
   fi
   [ -n "$TAG" ] || die "Could not determine latest release tag from ${REPO}."
@@ -97,7 +99,13 @@ BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 WORK_BASE="${TMPDIR:-$HOME/.cache}"
 mkdir -p "$WORK_BASE"
 TMP="$(mktemp -d "$WORK_BASE/blood-browser-termux.XXXXXX")"
-cleanup() { rm -rf "$TMP"; }
+STAGE_NEW=""
+BAK_NEW=""
+cleanup() {
+  rm -rf "$TMP"
+  [ -n "$STAGE_NEW" ] && rm -f "$STAGE_NEW"
+  [ -n "$BAK_NEW" ] && rm -f "$BAK_NEW"
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -120,14 +128,20 @@ actual="$(sha256sum "$TMP/blood-browser-android-arm64" | awk '{ print $1 }')"
 [ "$expected" = "$actual" ] || die "SHA-256 mismatch! Expected ${expected}, got ${actual}"
 
 mkdir -p "$BIN_DIR"
-chmod 755 "$TMP/blood-browser-android-arm64"
+STAGE_NEW="$BIN_DIR/.blood-browser.new.$$"
+BAK_NEW="$BIN_DIR/.blood-browser.bak.new.$$"
+cp -f "$TMP/blood-browser-android-arm64" "$STAGE_NEW"
+chmod 755 "$STAGE_NEW"
 
 HAD_PREV=0
 if [ -f "$BIN_DIR/blood-browser" ]; then
   HAD_PREV=1
-  cp -f "$BIN_DIR/blood-browser" "$BIN_DIR/blood-browser.bak"
+  cp -f "$BIN_DIR/blood-browser" "$BAK_NEW"
+  mv -f "$BAK_NEW" "$BIN_DIR/blood-browser.bak"
+  BAK_NEW=""
 fi
-mv -f "$TMP/blood-browser-android-arm64" "$BIN_DIR/blood-browser"
+mv -f "$STAGE_NEW" "$BIN_DIR/blood-browser"
+STAGE_NEW=""
 
 if ! VER_OUT="$("$BIN_DIR/blood-browser" version 2>&1)"; then
   err "Installed binary failed to run: ${VER_OUT}"

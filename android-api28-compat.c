@@ -7,6 +7,7 @@
 //   -Wl,--wrap=rmdir -Wl,--wrap=renameat -Wl,--wrap=readlink
 //   -Wl,--wrap=faccessat
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -35,12 +36,12 @@ extern int __real_faccessat(int dirfd, const char *path, int mode, int flags);
 
 static const char *get_prefix(void) {
     const char *prefix = getenv("PREFIX");
-    return (prefix && prefix[0]) ? prefix : "/data/data/com.termux/files/usr";
+    return (prefix && prefix[0] == '/') ? prefix : "/data/data/com.termux/files/usr";
 }
 
 static const char *get_tmpdir(void) {
     const char *tmp = getenv("TMPDIR");
-    return (tmp && tmp[0]) ? tmp : "/data/data/com.termux/files/usr/tmp";
+    return (tmp && tmp[0] == '/') ? tmp : "/data/data/com.termux/files/usr/tmp";
 }
 
 // Joins base + mid + rest into buf, stripping trailing slashes from base.
@@ -238,15 +239,21 @@ int __wrap_faccessat(int dirfd, const char *path, int mode, int flags) {
     if (path && !p) return -1;
     int rc = __real_faccessat(dirfd, p, mode, flags);
     if (rc != 0 && (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)) {
+        // Bionic's <linux/fcntl.h> defines AT_EACCESS as 0, so include glibc's
+        // raw 0x200 bit when stripping unsupported flags while keeping other
+        // flags (e.g. AT_EMPTY_PATH) intact.
         int eaccess_mask = AT_EACCESS | 0x200;
+        int unsupported_mask = AT_EACCESS | AT_SYMLINK_NOFOLLOW | 0x200;
         if ((flags & eaccess_mask) != 0 && (flags & AT_SYMLINK_NOFOLLOW) != 0) {
             rc = __real_faccessat(dirfd, p, mode, flags & ~eaccess_mask);
             if (rc == 0 || (errno != EINVAL && errno != EOPNOTSUPP && errno != ENOSYS)) {
                 return rc;
             }
         }
-        if ((flags & (AT_EACCESS | AT_SYMLINK_NOFOLLOW | 0x200)) != 0) {
-            rc = __real_faccessat(dirfd, p, mode, 0);
+        // Final fallback intentionally drops AT_SYMLINK_NOFOLLOW on kernels/Bionic
+        // that reject it (this follows symlinks, including dangling ones).
+        if ((flags & unsupported_mask) != 0) {
+            rc = __real_faccessat(dirfd, p, mode, flags & ~unsupported_mask);
         }
     }
     return rc;
@@ -271,13 +278,17 @@ ssize_t copy_file_range(int fd_in, off64_t *off_in,
 }
 #endif
 
+#if !defined(__ANDROID_API__) || __ANDROID_API__ < 29
 int getloadavg(double loadavg[], int nelem) {
     (void)loadavg;
     (void)nelem;
     errno = ENOSYS;
     return -1;
 }
+#endif
 
+// Bionic does not ship dlinfo(3); RTLD_DI_LINKMAP backs off if a future API adds it.
+#if !defined(RTLD_DI_LINKMAP)
 int dlinfo(void *handle, int request, void *info) {
     (void)handle;
     (void)request;
@@ -285,6 +296,7 @@ int dlinfo(void *handle, int request, void *info) {
     errno = ENOSYS;
     return -1;
 }
+#endif
 
 #if !defined(__ANDROID_API__) || __ANDROID_API__ < 30
 int memfd_create(const char *name, unsigned int flags) {

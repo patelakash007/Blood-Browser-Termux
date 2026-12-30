@@ -21,7 +21,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-blood-browser-${{ github.event.inputs.version || 'latest' }}
+  group: build-blood-browser
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout Blood-Browser-Termux
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve upstream Blood Browser version
         id: ver
@@ -61,10 +61,14 @@ jobs:
           echo "Resolved upstream blood-browser release: $TAG"
 
           if [ "$EVENT_NAME" = "schedule" ]; then
-            if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            ERR_OUT=""
+            if ERR_OUT="$(gh release view "$TAG" --repo "$TARGET_REPO" 2>&1)"; then
               echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
+            elif ! printf '%s\n' "$ERR_OUT" | grep -qi "release not found"; then
+              echo "ERROR: Failed to check existing release $TAG: $ERR_OUT" >&2
+              exit 1
             fi
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -72,6 +76,7 @@ jobs:
       - name: Clone unmodified context-dot-dev/blood-browser
         if: steps.ver.outputs.skip != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ver.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
@@ -111,7 +116,9 @@ jobs:
           sudo apt-get install -y -qq clang lld unzip curl binutils >/dev/null
           clang --version | head -n 1
 
+          NDK_SHA256="59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc"
           curl -fsSL "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip" -o "$RUNNER_TEMP/ndk.zip"
+          printf '%s  %s\n' "$NDK_SHA256" "$RUNNER_TEMP/ndk.zip" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/ndk-extract"
           unzip -q "$RUNNER_TEMP/ndk.zip" \
             "android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/sysroot/*" \
@@ -147,7 +154,7 @@ jobs:
           #!/bin/sh
           for arg in "\$@"; do
             case "\$arg" in
-              -c|-S|-E|-M|-MM|--version)
+              -c|-S|-E|-M|-MM|-v|--version|-dumpmachine|-dumpversion|-print-*)
                 exec "$CLANG_BIN" --target=aarch64-linux-android28 --sysroot="$SYSROOT" "\$@"
                 ;;
             esac
@@ -168,10 +175,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.blood-host"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${blood_ver}/blood-${blood_ver}-linux-arm64.tar.gz" \
-            -o "$RUNNER_TEMP/blood-host.tar.gz"
-          tar -xzf "$RUNNER_TEMP/blood-host.tar.gz" -C "$HOME/.blood-host"
-          rm -f "$RUNNER_TEMP/blood-host.tar.gz"
+          BLOOD_TGZ="blood-${blood_ver}-linux-arm64.tar.gz"
+          BLOOD_BASE="https://github.com/anomalyco/blood/releases/download/v${blood_ver}"
+          curl -fsSL "${BLOOD_BASE}/${BLOOD_TGZ}" -o "$RUNNER_TEMP/${BLOOD_TGZ}"
+          curl -fsSL "${BLOOD_BASE}/SHA256SUMS.txt" -o "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt"
+          (
+            cd "$RUNNER_TEMP"
+            grep -E " [ *]?${BLOOD_TGZ}\$" BLOOD_SHA256SUMS.txt > blood.sha256
+            [ -s blood.sha256 ] || { echo "ERROR: Missing checksum for ${BLOOD_TGZ}" >&2; exit 1; }
+            sha256sum -c blood.sha256
+          )
+          tar -xzf "$RUNNER_TEMP/${BLOOD_TGZ}" -C "$HOME/.blood-host"
+          rm -f "$RUNNER_TEMP/${BLOOD_TGZ}" "$RUNNER_TEMP/BLOOD_SHA256SUMS.txt" "$RUNNER_TEMP/blood.sha256"
           echo "$HOME/.blood-host" >> "$GITHUB_PATH"
           echo "BLOOD_STD_STORE=$HOME/.blood-host/std-store" >> "$GITHUB_ENV"
           "$HOME/.blood-host/blood" --version
@@ -181,7 +196,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/bb-src"
-          blood pkg fetch --frozen || blood pkg fetch
+          if ! blood pkg fetch --frozen; then
+            echo "::warning::blood pkg fetch --frozen failed; retrying unlocked blood pkg fetch"
+            blood pkg fetch
+          fi
 
       - name: Cross-compile Blood Browser (android-arm64, BLOOD_JOBS=1)
         if: steps.ver.outputs.skip != 'true'
@@ -193,11 +211,16 @@ jobs:
             blood build --release --target android-arm64 app.main \
             -o "$BIN" 2>&1 | tee "$GITHUB_WORKSPACE/meta/build.log"
 
-          file "$BIN"
+          FILE_OUT="$(file "$BIN")"
+          echo "$FILE_OUT"
           readelf -l "$BIN" | grep -i interpreter || true
           readelf -d "$BIN" | grep -i NEEDED || true
 
-          file "$BIN" | grep -qi "ARM aarch64" || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
+          echo "$FILE_OUT" | grep -qi "ARM aarch64" || { echo "ERROR: Not ARM aarch64 ELF" >&2; exit 1; }
+          if ! echo "$FILE_OUT" | grep -qi "stripped" || echo "$FILE_OUT" | grep -qi "not stripped"; then
+            echo "ERROR: Expected a stripped binary!" >&2
+            exit 1
+          fi
           readelf -l "$BIN" | grep -q "/system/bin/linker64" || { echo "ERROR: Missing Android linker64" >&2; exit 1; }
           if readelf -d "$BIN" | grep -i NEEDED | grep -qE "libc\.so\.6|ld-linux"; then
             echo "ERROR: Unexpected glibc dependency!" >&2
@@ -213,13 +236,14 @@ jobs:
         env:
           TAG: ${{ steps.ver.outputs.tag }}
           REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           SZ="$(awk -v b="$(stat -c%s "$GITHUB_WORKSPACE/upload/blood-browser-android-arm64")" 'BEGIN { printf "%.1f MiB", b / 1048576 }')"
           {
             echo "## Blood Browser \`${TAG}\` for Termux (\`android-arm64\`)"
             echo ""
-            echo "Built from unmodified [\`context-dot-dev/blood-browser\` \`${TAG}\`](https://github.com/context-dot-dev/blood-browser/releases/tag/${TAG}) on \`ubuntu-24.04-arm\` using the Android NDK r27c sysroot (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/main/android-api28-compat.c)."
+            echo "Built from unmodified [\`context-dot-dev/blood-browser\` \`${TAG}\`](https://github.com/context-dot-dev/blood-browser/releases/tag/${TAG}) on \`ubuntu-24.04-arm\` using the Android NDK r27c sysroot (API 28) and [\`android-api28-compat.c\`](https://github.com/${REPO}/blob/${COMMIT_SHA}/android-api28-compat.c)."
             echo ""
             echo "### Quick Install (Termux, Android 9+ / \`arm64-v8a\`)"
             echo ""
@@ -238,7 +262,7 @@ jobs:
 
       - name: Upload workflow artifact
         if: steps.ver.outputs.skip != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: blood-browser-${{ steps.ver.outputs.tag }}-android-arm64
           path: |

@@ -12,7 +12,8 @@ Guide for contributors and AI coding agents working in **`Blood-Browser-Termux`*
 | Path | Role |
 |---|---|
 | `android-api28-compat.c` | Bionic API 28 + Termux shim: 12 wrapped POSIX path calls (`/etc/resolv.conf`, `/etc/hosts` with `/system/etc/hosts` fallback, `/etc/fonts`, `/usr/share/fonts` → `/system/fonts`, `/usr/share/zoneinfo`, `/tmp`), `O_PATH` fallback, strict `faccessat`, and 4 API 28 stubs |
-| `.github/workflows/build-android.yml` | Every-6-hours (`30 */6 * * *` UTC) + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, NDK `r27c` sysroot, `packaging/version.mjs` stamping) |
+| `.github/workflows/build-android.yml` | Every-6-hours (`30 */6 * * *` UTC) + manual `ubuntu-24.04-arm` workflow (16 GiB RAM + swap, `BLOOD_JOBS=1`, verified NDK `r27c` sysroot & Blood tarball, `packaging/version.mjs` stamping) |
+| `.github/workflows/check.yml` | Fast push/PR validation workflow (`clang -Werror...`, `sh -n`, `shellcheck -s sh`, `--wrap` parity, YAML lint) |
 | `install.sh` | POSIX `sh` Termux installer: strict tag validation, `--update`/`--version` conflict guard, redirect fallback for GitHub rate limits, SHA-256 verification, `.bak` backup |
 | `README.md` | User-facing guide and real Termux vs Chromium benchmarks |
 | `LICENSE` | MIT License for this repo's scripts and shim |
