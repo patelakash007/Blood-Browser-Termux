@@ -72,10 +72,17 @@ jobs:
 
           if [ "$EVENT_NAME" = "schedule" ]; then
             ERR_OUT=""
-            if ERR_OUT="$(gh release view "$TAG" --repo "$TARGET_REPO" 2>&1)"; then
-              echo "Release $TAG already exists in $TARGET_REPO; skipping scheduled build."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
+            if ERR_OUT="$(gh release view "$TAG" --repo "$TARGET_REPO" --json isDraft,assets --jq 'select(.isDraft == false) | .assets[] | select(.size > 0) | .name' 2>&1)"; then
+              complete=true
+              for asset in blood-browser-android-arm64 SHA256SUMS.txt; do
+                if ! grep -Fx -- "$asset" <<< "$ERR_OUT" >/dev/null; then complete=false; fi
+              done
+              if [ "$complete" = true ]; then
+                echo "Release $TAG is complete in $TARGET_REPO; skipping scheduled build."
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Release $TAG is draft or incomplete; rebuilding to repair it."
             elif ! grep -qi "release not found" <<< "$ERR_OUT"; then
               echo "ERROR: Failed to check existing release $TAG: $ERR_OUT" >&2
               exit 1
@@ -359,16 +366,16 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$REPO" --draft=true
             gh release upload "$TAG" --repo "$REPO" --clobber \
               artifact/upload/blood-browser-android-arm64
-            gh release upload "$TAG" --repo "$REPO" --clobber artifact/upload/SHA256SUMS.txt
-            gh release edit "$TAG" --repo "$REPO" \
-              --title "Blood Browser ${TAG} (Termux android-arm64)" \
-              --notes-file artifact/meta/RELEASE_NOTES.md
           else
-            gh release create "$TAG" --repo "$REPO" \
+            gh release create "$TAG" --repo "$REPO" --draft \
               --title "Blood Browser ${TAG} (Termux android-arm64)" \
               --notes-file artifact/meta/RELEASE_NOTES.md \
               artifact/upload/blood-browser-android-arm64
-            gh release upload "$TAG" --repo "$REPO" --clobber artifact/upload/SHA256SUMS.txt
           fi
+          gh release upload "$TAG" --repo "$REPO" --clobber artifact/upload/SHA256SUMS.txt
+          gh release edit "$TAG" --repo "$REPO" --draft=false \
+            --title "Blood Browser ${TAG} (Termux android-arm64)" \
+            --notes-file artifact/meta/RELEASE_NOTES.md

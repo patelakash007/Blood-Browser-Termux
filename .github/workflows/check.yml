@@ -147,6 +147,9 @@ jobs:
           [ "$("$SMOKE/bin/blood-browser" version)" = "blood-browser 0.1.13" ]
           [ "$("$SMOKE/bin/blood-browser.bak" version)" = "blood-browser 0.1.12" ]
 
+      - name: Test release interruption and recovery offline
+        run: python3 scripts/test-release.py
+
       - name: Verify --wrap parity, workflow YAML, and workflow shellcheck
         run: |
           set -euo pipefail

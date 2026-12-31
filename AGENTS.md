@@ -15,6 +15,7 @@ Guide for contributors and AI coding agents working in **`Blood-Browser-Termux`*
 | `.github/workflows/build-android.yml` | Every-6-hours (`30 */6 * * *` UTC) + manual `ubuntu-24.04-arm` build (`contents: read`, `persist-credentials: false`, 16 GiB RAM + swap, `BLOOD_JOBS=1`, verified NDK `r27c` sysroot & Blood tarball, `blood pkg fetch` + `package.lock` diff check + `blood check` + `blood build --frozen`, `packaging/version.mjs` stamping) with separate `publish-release` job (`contents: write`) |
 | `.github/workflows/check.yml` | Fast push/PR validation workflow (Android NDK API 28 + host `clang -Werror...`, `sh -n`/`bash -n`/`shellcheck -s sh`, offline `install.sh` smoke tests, `--wrap` parity, YAML lint, and workflow `shellcheck`) |
 | `install.sh` | POSIX `sh` Termux installer: strict tag & repo validation, `--update`/`--version` conflict guard, redirect fallback for GitHub rate limits, SHA-256 verification, pre-swap `version` smoke test, `mktemp` staging, and `.bak` backup |
+| `scripts/test-release.py` | Offline workflow regression for incomplete releases, draft publication, and interrupted-upload recovery (Python, PyYAML, jq) |
 | `README.md` | User-facing guide and real Termux vs Chromium benchmarks |
 | `.gitignore` | Ignores local build artifacts, upstream clones (`bb-src/`), and `SHA256SUMS.txt` |
 | `LICENSE` | MIT License for this repo's scripts and shim |
@@ -28,6 +29,7 @@ Guide for contributors and AI coding agents working in **`Blood-Browser-Termux`*
 5. **Keep `install.sh` POSIX `sh`, fail-closed on SHA-256, and warning-free** (`sh -n`, `shellcheck -s sh`).
 6. **Keep `ubuntu-24.04-arm` + swap + `BLOOD_JOBS=1`** in `.github/workflows/build-android.yml` (compiling peaks at ~17 GiB RAM and takes ~16–27 minutes).
 7. **Always verify every built binary** is a stripped `ARM aarch64` ELF with `/system/bin/linker64` and no `libc.so.6` / `ld-linux` dependency.
+8. **Publish complete releases only:** Keep releases draft during asset replacement and publish only after the checksum upload succeeds. Scheduled builds skip only public releases with nonempty binary and checksum assets; draft or incomplete releases are rebuilt.
 
 ## Local Verification Commands
 
@@ -35,6 +37,7 @@ Guide for contributors and AI coding agents working in **`Blood-Browser-Termux`*
 clang -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -fPIC -c android-api28-compat.c -o "${TMPDIR:-.}/compat-test.o" && rm -f "${TMPDIR:-.}/compat-test.o"
 sh -n install.sh
 shellcheck -s sh install.sh
+python3 scripts/test-release.py
 ```
 
 For full runtime verification on Termux (zero env vars):

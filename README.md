@@ -161,6 +161,7 @@ It caches `PREFIX`/`TMPDIR` once at startup (keeping wrapped syscalls async-sign
 - **Upstream pace:** `context-dot-dev/blood-browser` ships rapidly (often multiple releases per day).
 - **6-hour build check:** [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) checks every 6 hours (`00:30, 06:30, 12:30, 18:30 UTC`) and builds automatically if a newer upstream release exists (skips in seconds if already published).
 - **Manual build:** open **Actions → Build Blood Browser for Termux → Run workflow** and enter `latest` or any release tag (e.g. `v0.1.12`).
+- **Interrupted uploads:** releases stay draft until the binary and checksum upload successfully. Scheduled checks rebuild draft or incomplete releases. `python3 scripts/test-release.py` checks recovery offline (requires PyYAML and jq).
 - **Installer env vars:** `install.sh` supports `BLOOD_BROWSER_BIN_DIR` and `BLOOD_BROWSER_TERMUX_REPO`.
 
 ---
