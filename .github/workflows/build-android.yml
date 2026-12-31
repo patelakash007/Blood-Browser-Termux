@@ -353,8 +353,8 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$REPO" --clobber \
-              artifact/upload/blood-browser-android-arm64 \
-              artifact/upload/SHA256SUMS.txt
+              artifact/upload/blood-browser-android-arm64
+            gh release upload "$TAG" --repo "$REPO" --clobber artifact/upload/SHA256SUMS.txt
             gh release edit "$TAG" --repo "$REPO" \
               --title "Blood Browser ${TAG} (Termux android-arm64)" \
               --notes-file artifact/meta/RELEASE_NOTES.md
@@ -362,6 +362,6 @@ jobs:
             gh release create "$TAG" --repo "$REPO" \
               --title "Blood Browser ${TAG} (Termux android-arm64)" \
               --notes-file artifact/meta/RELEASE_NOTES.md \
-              artifact/upload/blood-browser-android-arm64 \
-              artifact/upload/SHA256SUMS.txt
+              artifact/upload/blood-browser-android-arm64
+            gh release upload "$TAG" --repo "$REPO" --clobber artifact/upload/SHA256SUMS.txt
           fi
