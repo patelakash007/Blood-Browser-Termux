@@ -244,6 +244,13 @@ jobs:
             fi
           fi
 
+      - name: Accept checked workspace before frozen build
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/bb-src"
+          blood check
+
       - name: Cross-compile Blood Browser (android-arm64, BLOOD_JOBS=1)
         if: steps.ver.outputs.skip != 'true'
         env:
